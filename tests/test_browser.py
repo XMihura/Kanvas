@@ -237,10 +237,10 @@ class BrowserSmokeTests(unittest.TestCase):
                              lambda: f"The page logged: {self.page.errors}. Its panel shows: "
                                      f"{self.page.js('document.querySelector(`#panel`).innerText')!r}")
 
-    def start_server(self):
+    def start_server(self, *args):
         log = os.path.join(self.dir, "serve.log")
         with open(log, "w", encoding="utf-8") as out:
-            self.server = subprocess.Popen([sys.executable, SCRIPT, "--board", self.path, "serve", "--no-open", "--port", "0"],
+            self.server = subprocess.Popen([sys.executable, SCRIPT, "--board", self.path, "serve", "--no-open", "--port", "0", *args],
                                            cwd=self.dir, env=self.env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
         self.addCleanup(stop, self.server)
 
@@ -361,6 +361,36 @@ class BrowserSmokeTests(unittest.TestCase):
         self.until("the agent's note and start", "document.querySelector('#panel').innerText.includes('Agent note from the CLI')"
                                                  " && document.querySelector('[data-id=\"FE-04\"]').classList.contains('s-doing')",
                    timeout=5)
+        self.assertEqual(self.page.logged(), [])
+
+    def test_local_acp_agent_asks_permission_and_a_question_then_finishes_through_the_cli(self):
+        self.load("#FE-04")
+        self.assertFalse(self.page.js("!!document.querySelector('.run-agent')"))
+        stop(self.server)
+        self.url = self.start_server("--acp", sys.executable, os.path.join(ROOT, "tests", "acp_agent.py"), "work", "FE-04")
+        self.load("#BE-04")
+        self.assertFalse(self.page.js("!!document.querySelector('.run-agent')"))
+        self.page.js("document.querySelector('#view-board').click()")
+        self.open_task("FE-04")
+        self.until("Run agent on the ready task", "!!document.querySelector('.run-agent')")
+        self.page.js("document.querySelector('.run-agent').click()")
+        confirm = "document.querySelector('dialog.dlg button[value=ok]').click()"
+        self.page.js(confirm)
+        action = "document.querySelector('#agent .primary')"
+        self.until("the permission request", f"{action}?.textContent === 'Review…'")
+        self.assertEqual(self.page.js("document.querySelector('#panel .agent-text').textContent"), "Hola <img src=x>")
+        self.assertFalse(self.page.js("!!document.querySelector('#panel .agent-text img')"))
+        self.page.js(f"{action}.click()")
+        self.assertIn("python -m unittest", self.page.js("document.querySelector('dialog pre').textContent"))
+        self.page.js(confirm)
+        self.until("the question", f"{action}?.textContent === 'Reply…'")
+        self.page.js("document.querySelector('#view-graph').click()")
+        self.page.js(f"{action}.click()")
+        self.assertIn("Which color?", self.page.js("document.querySelector('dialog').textContent"))
+        self.page.js("document.querySelector('dialog textarea').value = 'Azul eléctrico'")
+        self.page.js(confirm)
+        self.until("review and a stopped agent", "document.querySelector('#panel .now.s-review') && document.querySelector('#agent').hidden")
+        self.assertEqual(self.notes("FE-04")[-2:], ["Azul eléctrico", "Updated the colors"])
         self.assertEqual(self.page.logged(), [])
 
     def test_a_task_started_in_the_board_names_the_human_until_an_agent_takes_it_over(self):

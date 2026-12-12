@@ -160,6 +160,25 @@ There are three ways to open it:
 | Open `kanvas.html` directly | The project has a copy in `.agents/skills/kanvas/`. In Chrome or Edge, choose your `kanvas.json` and the page reads and writes it in place, with live updates. Other browsers edit a copy in the tab; **Save** downloads it. |
 | `kanvas export` | A single self-contained, read-only HTML snapshot to share or attach to a pull request. |
 
+## Run a local agent from a card
+
+If you already use an agent that speaks [Agent Client Protocol (ACP)](https://agentclientprotocol.com/get-started/agents), you can start it from the board. Install the agent or its adapter and sign in first. In a project set up with `kanvas init`, put the agent command last. For example, with OpenCode or Gemini CLI, run one of these commands.
+
+```bash
+kanvas serve --acp opencode acp
+kanvas serve --acp gemini --acp
+```
+
+If Kanvas is already running, stop it first or use `kanvas serve --port 0 --acp opencode acp` for a separate server. The command applies only to this board for this run of the server. Other projects and the next `serve` keep their usual behavior.
+
+1. Open a ready task, choose **Run agent…** and confirm. **Start** still means you will work on it yourself.
+2. The bar above the board shows activity even when you open another card. Click the task ID to see the agent's latest message. For tool requests, review the operation and allow it once, reject it or stop the agent. YOLO never grants tool permissions.
+3. If the agent uses `kanvas ask` and ends its turn, choose **Reply…** to answer in the same session. As usual, the agent records your answer with `note` and sends its work to review with `finish`.
+
+Kanvas runs one task session at a time over ACP v1 stdio. Each prompt turn has a one-hour limit. Reloading the tab keeps the session. **Stop agent**, closing the board or stopping the server ends it. Stopping leaves any file changes and the task's current state in place. Check the work before moving an interrupted task back to To do. Kanvas keeps the last 4,000 characters of the response in memory until the next turn, run or board close. Only the usual task updates go into `kanvas.json`.
+
+**Use a trusted agent and project.** The agent runs in the project folder with its own permissions. [ACP provides no sandbox](https://agentclientprotocol.com/protocol/v1/security), and agents decide which operations to ask about. Only a browser on the computer running Kanvas can control the session. If you share the board over Tailscale, other people with board access can still change tasks and notes the agent reads.
+
 ## On your phone
 
 Kanvas can open your boards on your phone, or on another computer, through [Tailscale](https://tailscale.com), a free private network between your own devices.
@@ -231,6 +250,7 @@ You type `kanvas <command>`; `kanvas -h` lists the commands and `kanvas <command
 | `undepend ID ON [ON ...]` | Remove dependencies from a proposal |
 | `check` | Validate the board; exit code 1 on errors |
 | `serve [--port N] [--host H] [--tailscale]` | Open the board in the browser; when Kanvas already runs for another project, open the board there and return. In a project without a board, offer to create one first. `--tailscale` also opens the boards to your phone over Tailscale |
+| `serve --acp COMMAND [ARG ...]` | [Run a local agent from a card](#run-a-local-agent-from-a-card). Everything after `--acp` is the agent command |
 | `close [--port N]` | Close the current project’s board (or `-b PATH`) without deleting its file; closing the last board stops Kanvas |
 | `serve --saved` | Serve only the boards open last time, without a project of its own; what `service` runs |
 | `service install [--tailscale]` / `uninstall` / `status` | Start Kanvas when you log in, so your boards are always open; `--tailscale` also opens them to your phone |
