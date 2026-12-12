@@ -17,6 +17,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import queue
 import re
 import shutil
 import socket
@@ -2083,6 +2084,326 @@ def qr_text(text):
 
 
 # ---------------------------------------------------------------------------
+# Local ACP v1 client (kanvas serve --acp ...)
+# ---------------------------------------------------------------------------
+
+
+def acp_task(path, tid, tag):
+    """Check the exact board the human saw, both before launch and after the agent starts up."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if etag_of(data) != tag:
+        raise KanvasError("The board changed. Check the task and try again.")
+    board = parse_board(data.decode("utf-8-sig"))
+    task = find_task(board, tid)
+    if not ID_RE.fullmatch(task["id"]) or view_state(task, task_map(board)) != "todo":
+        raise KanvasError("Choose an approved task with no unfinished dependencies.")
+    return task["id"]
+
+
+class AcpAgent:
+    """One local command for one board. The browser can pick a ready task, never a command or a folder.
+    Each action names the run and request it answers, so a stale tab cannot act on a later one."""
+
+    def __init__(self, path, command):
+        executable = shutil.which(command[0]) if command else None
+        if not executable:
+            raise KanvasError("Give --acp an installed agent command, e.g. --acp opencode acp")
+        self.command = [os.path.abspath(executable), *command[1:]]
+        self.path = path
+        self.lock = threading.Lock()
+        self.state = {"agent": os.path.basename(executable), "run": os.urandom(16).hex(), "active": False}
+        self.worker = self.session = None
+
+    def snapshot(self):
+        with self.lock:
+            return self.state.copy()
+
+    def payload(self):
+        return json.dumps(self.snapshot()).encode("utf-8")
+
+    def show(self, **fields):
+        with self.lock:
+            if not self.session.stopping.is_set():
+                self.state.update(fields)
+
+    def action(self, data, tag):
+        with self.lock:
+            s = self.state
+            if data.get("run") != s["run"]:
+                raise KanvasError("The agent session changed. Check the task and try again.")
+            action = data.get("action")
+            if action == "start" and not s["active"]:
+                tid = acp_task(self.path, data.get("task"), tag)
+                self.state = dict(agent=s["agent"], run=os.urandom(16).hex(), task=tid, active=True,
+                                  status="Starting…", text="")
+                self.session = AcpSession(self.show)
+                self.worker = threading.Thread(target=self._run, args=(tid, tag), daemon=True)
+                self.worker.start()
+                return
+            if not s["active"] or self.session.stopping.is_set():
+                raise KanvasError("This agent action is no longer available.")
+            if action == "cancel":
+                self._stop()
+                return
+            request = s.get("request")
+            if not request or data.get("request") != request["id"]:
+                raise KanvasError("The agent request changed. Check it and try again.")
+            option = data.get("option")
+            if action == "permission" and isinstance(option, str) and option in request.get("options", {}):
+                answer = option
+            elif action == "reply" and "question" in request:
+                current = open_question(find_task(load_board(self.path), s["task"]))
+                if current != self.question:
+                    raise KanvasError("The question is no longer open. Stop this session.")
+                answer = data.get("text")
+                if not isinstance(answer, str) or not answer.strip() or len(answer) > 8000:
+                    raise KanvasError("Enter a reply of up to 8000 characters.")
+            else:
+                raise KanvasError("Invalid answer")
+            self.session.answers.put(answer)
+            del s["request"]
+
+    def _stop(self):
+        self.session.stop()
+        self.state.pop("request", None)
+        self.state["status"] = "Stopping…"
+
+    def close(self):
+        with self.lock:
+            if self.state["active"]:
+                self._stop()
+        if self.worker:
+            self.worker.join(timeout=5)
+
+    def _run(self, tid, tag):
+        status = "Agent stopped unexpectedly"
+        try:
+            env = dict(os.environ, KANVAS_BOARD=self.path, KANVAS_AGENT=self.state["agent"])
+            cwd = os.path.dirname(self.path)
+            with subprocess.Popen(self.command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as proc:
+                try:
+                    self.session.connect(proc, cwd)
+                    acp_task(self.path, tid, tag)
+                    status = self._work(tid)
+                finally:
+                    self.session.close()
+        except (OSError, ValueError, RecursionError, KanvasError) as e:
+            status = f"Agent error: {str(e)[:500]}"
+        finally:
+            with self.lock:
+                self.state.pop("request", None)
+                self.state.update(active=False, status="Stopped" if self.session.stopping.is_set() else status)
+                self.session = None
+
+    def _work(self, tid):
+        # The CLI owns every transition, including review and YOLO. A turn ending is not a task finishing.
+        prompt = (f"Work only on Kanvas task {tid}. Follow .agents/skills/kanvas/SKILL.md. "
+                  f"Use the Kanvas CLI to show and start {tid} before doing any work. Stop if start fails. "
+                  "Use ask if you need my input. Finish with a summary through the CLI. Stop after this task.")
+        while True:
+            reason = self.session.prompt(prompt)
+            if reason != "end_turn":
+                return f"Agent stopped: {reason}"
+            self.question = open_question(find_task(load_board(self.path), tid))
+            if not self.question:
+                return "Session ended"
+            request = {"id": os.urandom(16).hex(), "question": question_text(self.question)}
+            self.show(status="Waiting for your reply", request=request)
+            prompt = self.session.wait_for_reply()
+
+
+class AcpSession:
+    """ACP v1 over stdio. One worker owns the protocol, with one outstanding client request at a time.
+    The agent can send notifications and ask for several permissions while that request is in flight."""
+
+    def __init__(self, show):
+        self.show = show
+        self.proc = self.sid = None
+        self.stopping = threading.Event()
+        self.lines = queue.Queue(maxsize=8)
+        self.answers = queue.SimpleQueue()
+        self.permissions = {}
+        self.serial = 0
+
+    def connect(self, proc, cwd):
+        self.proc = proc
+        threading.Thread(target=self._read, daemon=True).start()
+        init = self._call("initialize", {"protocolVersion": 1, "clientCapabilities": {},
+                                        "clientInfo": {"name": "kanvas", "version": VERSION}})
+        if type(init.get("protocolVersion")) is not int or init["protocolVersion"] != 1:
+            raise KanvasError("This agent does not support ACP v1")
+        self.sid = self._call("session/new", {"cwd": cwd, "mcpServers": []}).get("sessionId")
+        if not isinstance(self.sid, str) or not self.sid:
+            raise KanvasError("Missing ACP session ID")
+
+    def prompt(self, text):
+        self.text = ""
+        self.show(status="Running", text="")
+        result = self._call("session/prompt", {"sessionId": self.sid, "prompt": [{"type": "text", "text": text}]}, 3600)
+        if not isinstance(result.get("stopReason"), str) or self.permissions:
+            raise KanvasError("Invalid session/prompt response")
+        return result["stopReason"]
+
+    def wait_for_reply(self):
+        while not self.stopping.is_set():
+            if not self.answers.empty():
+                return self.answers.get()
+            msg = self._receive()
+            if msg is not None:
+                self._handle(msg, prompting=False)
+        raise KanvasError("Stopped")
+
+    def stop(self):
+        self.stopping.set()
+        # Even an agent that no longer reads its pipe must not hold up Stop or server shutdown.
+        if self.proc:
+            timer = threading.Timer(3, self.proc.kill)
+            timer.daemon = True
+            timer.start()
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(timeout=1)
+        except (OSError, subprocess.TimeoutExpired):
+            self.proc.kill()
+
+    def _read(self):
+        # Windows cannot select() on a pipe. Bound both the line and the queue.
+        while True:
+            try:
+                line = self.proc.stdout.readline(4 * 1024 * 1024 + 1)
+            except (OSError, ValueError):
+                line = b""
+            while True:
+                try:
+                    self.lines.put(line, timeout=0.2)
+                    break
+                except queue.Full:
+                    if self.proc.poll() is not None:
+                        return
+            if not line.endswith(b"\n"):
+                return
+
+    def _receive(self):
+        try:
+            line = self.lines.get(timeout=0.1)
+        except queue.Empty:
+            return None
+        if not line:
+            raise KanvasError("Agent disconnected. Check its command and sign-in.")
+        if not line.endswith(b"\n"):
+            raise KanvasError("Incomplete ACP message or message larger than 4 MB")
+        msg = json.loads(line.decode("utf-8"))
+        if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+            raise KanvasError("Invalid ACP message")
+        return msg
+
+    def _send(self, **message):
+        self.proc.stdin.write(json.dumps(dict(jsonrpc="2.0", **message)).encode("utf-8") + b"\n")
+        self.proc.stdin.flush()
+
+    def _call(self, method, params, timeout=30):
+        if self.stopping.is_set():
+            raise KanvasError("Stopped")
+        self.serial += 1
+        self._send(id=self.serial, method=method, params=params)
+        deadline = time.monotonic() + timeout
+        cancelling = timed_out = False
+        while True:
+            expired = time.monotonic() >= deadline
+            if expired and (cancelling or not self.sid):
+                raise KanvasError(f"{method} timed out")
+            if not cancelling and (self.stopping.is_set() or expired):
+                if not self.sid:
+                    raise KanvasError("Stopped")
+                cancelling = True
+                timed_out = expired
+                self._send(method="session/cancel", params={"sessionId": self.sid})
+                for rid in self.permissions:
+                    self._send(id=rid, result={"outcome": {"outcome": "cancelled"}})
+                self.permissions.clear()
+                deadline = time.monotonic() + 2
+            if self.permissions and not self.answers.empty():
+                rid = next(iter(self.permissions))
+                option = self.permissions.pop(rid)["options"][self.answers.get()]
+                self._send(id=rid, result={"outcome": {"outcome": "selected", "optionId": option}})
+                if self.permissions:
+                    self.show(request=next(iter(self.permissions.values())))
+            msg = self._receive()
+            if msg is None:
+                continue
+            if "method" in msg:
+                self._handle(msg, prompting=bool(self.sid) and not cancelling)
+                continue
+            if msg.get("id") != self.serial:
+                raise KanvasError("Unexpected ACP response")
+            if timed_out:
+                raise KanvasError(f"{method} timed out")
+            if isinstance(msg.get("error"), dict):
+                raise KanvasError(f"{method}: {msg['error'].get('message', 'failed')}")
+            if not isinstance(msg.get("result"), dict):
+                raise KanvasError(f"Invalid {method} result")
+            return msg["result"]
+
+    def _handle(self, msg, prompting):
+        p = msg.get("params")
+        here = prompting and isinstance(p, dict) and p.get("sessionId") == self.sid
+        if "id" not in msg:
+            if here and msg["method"] == "session/update":
+                self._update(p.get("update"))
+            return
+        rid = msg["id"]
+        if msg["method"] != "session/request_permission":
+            self._send(id=rid, error={"code": -32601, "message": "Method not supported"})
+        elif not here:
+            self._send(id=rid, result={"outcome": {"outcome": "cancelled"}})
+        else:
+            if not isinstance(rid, (str, int)) or rid in self.permissions or len(self.permissions) >= 16:
+                raise KanvasError("Invalid or excessive permission requests")
+            self.permissions[rid] = self._permission(p)
+            if len(self.permissions) == 1:
+                self.show(request=self.permissions[rid])
+
+    @staticmethod
+    def _permission(params):
+        call, choices = params.get("toolCall"), params.get("options")
+        if not isinstance(call, dict) or not isinstance(call.get("toolCallId"), str) or not isinstance(choices, list):
+            raise KanvasError("Invalid permission request")
+        # Show the full operation as inert text, escaping invisible characters in commands and paths.
+        detail = json.dumps({k: v for k, v in call.items() if k not in ("toolCallId", "_meta")}, indent=2)
+        options = {}
+        ids = set()
+        for choice in choices:
+            if not isinstance(choice, dict) or not isinstance(choice.get("optionId"), str) or choice["optionId"] in ids:
+                raise KanvasError("Invalid permission option")
+            ids.add(choice["optionId"])
+            kind = choice.get("kind")
+            if kind in ("allow_once", "reject_once"):
+                if kind in options or not choice["optionId"]:
+                    raise KanvasError("Ambiguous permission options")
+                options[kind] = choice["optionId"]
+        if not any(call.get(k) for k in ("title", "rawInput", "locations", "content")):
+            options.pop("allow_once", None)
+        if not options or len(detail) > 64000:
+            raise KanvasError("Cannot display this request or no one-time options available")
+        return {"id": os.urandom(16).hex(), "title": str(call.get("title") or "Tool request"),
+                "detail": detail, "options": options}
+
+    def _update(self, update):
+        if not isinstance(update, dict):
+            return
+        kind, content = update.get("sessionUpdate"), update.get("content")
+        if kind == "agent_message_chunk" and isinstance(content, dict) and content.get("type") == "text":
+            self.text = (self.text + str(content.get("text", "")))[-4000:]
+            self.show(text=self.text)
+        elif kind in ("tool_call", "tool_call_update"):
+            self.show(status=str(update.get("title") or "Running")[:200])
+
+
+# ---------------------------------------------------------------------------
 # Local server for the browser board
 # ---------------------------------------------------------------------------
 
@@ -2139,6 +2460,7 @@ class BoardServer(ThreadingHTTPServer):
         file path, the open boards and whether phones may connect are kept there for the next start."""
         # TCPServer.__init__ calls server_close when the port is busy, before the rest is set up.
         self.phone_listener = None
+        self.acp = None
         super().__init__(address, BoardHandler)
         self.hosts = hosts
         self.quiet = quiet
@@ -2215,6 +2537,11 @@ class BoardServer(ThreadingHTTPServer):
             self.phone_listener = None
 
     def server_close(self):
+        if self.acp:
+            with self.boards_lock:
+                agent, self.acp = self.acp, None
+            if agent:
+                agent.close()
         self._stop_phone()
         super().server_close()
 
@@ -2257,6 +2584,9 @@ class BoardServer(ThreadingHTTPServer):
         with self.boards_lock:
             if name not in self.boards:
                 return False
+            if self.acp and self.acp.path == self.boards[name]:
+                self.acp.close()
+                self.acp = None
             del self.boards[name]
             self.missing_boards.pop(name, None)
             self.save_state()
@@ -2421,6 +2751,10 @@ class BoardHandler(BaseHTTPRequestHandler):
             return boards
         return [{"name": b["name"], "title": b["title"]} for b in boards]
 
+    def _agent(self, path):
+        agent = self.server.acp
+        return agent if agent and agent.path == path and self._may_manage() else None
+
     def _route(self):
         """The request path as a list of parts: "/a/b/" gives ["a", "b", ""]."""
         return unquote(urlparse(self.path).path).split("/")[1:]
@@ -2479,7 +2813,9 @@ class BoardHandler(BaseHTTPRequestHandler):
                     body = f.read()
             except OSError:
                 return self._error(500, "kanvas.html is missing next to kanvas.py")
-            return self._send(200, body, "text/html; charset=utf-8")
+            return self._send(200, body, "text/html; charset=utf-8", {"X-Frame-Options": "DENY"} if self._agent(path) else None)
+        if rest == ["api", "acp"] and (agent := self._agent(path)):
+            return self._send(200, agent.payload())
         if rest == ["api", "board"]:
             try:
                 with open(path, "rb") as f:
@@ -2487,9 +2823,13 @@ class BoardHandler(BaseHTTPRequestHandler):
             except OSError:
                 return self._error(404, "Board file is missing")
             tag = etag_of(data)
+            headers = {"ETag": tag}
+            if agent := self._agent(path):
+                # The normal board poll also tells the page when to fetch fresh session output.
+                headers["Kanvas-ACP"] = etag_of(agent.payload())
             if self.headers.get("If-None-Match") == tag:
-                return self._send(304, headers={"ETag": tag})
-            return self._send(200, data, headers={"ETag": tag})
+                return self._send(304, headers=headers)
+            return self._send(200, data, headers=headers)
         if len(rest) == 2 and rest[0] == FILES_DIR:
             return self._image(path, f"{FILES_DIR}/{rest[1]}")
         return self._error(404, "Not found")
@@ -2540,6 +2880,26 @@ class BoardHandler(BaseHTTPRequestHandler):
         if not self._host_allowed():
             return self._error(403, "Host not allowed")
         parts = self._route()
+        if parts[1:] == ["api", "acp"]:
+            if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+                return self._error(403, "Use the local board to control its agent")
+            text = self._read_json()
+            if text is None:
+                return
+            try:
+                data = json.loads(text)
+                if not isinstance(data, dict):
+                    raise ValueError("Expected an object")
+                with self.server.boards_lock:
+                    agent = self._agent(self.server.board_path(parts[0]))
+                    if not agent:
+                        return self._error(403, "No local agent for this board")
+                    agent.action(data, self.headers.get("If-Match"))
+            except (ValueError, RecursionError):
+                return self._error(400, "Invalid agent request")
+            except (KanvasError, OSError) as e:
+                return self._error(409, str(e))
+            return self._send(200, agent.payload())
         if parts[1:] == ["api", "files"] and self.server.board_path(parts[0]) is not None:
             return self._upload_image(self.server.board_path(parts[0]))
         if parts[1:] == ["api", "phone"] and self.server.board_path(parts[0]) is not None:
@@ -2812,6 +3172,8 @@ def offer_board():
 
 
 def cmd_serve(args):
+    if args.acp is not None and (args.saved or args.host not in ("127.0.0.1", "localhost")):
+        raise KanvasError("--acp needs a local project on this computer")
     if args.saved:
         path = None
     else:
@@ -2830,6 +3192,8 @@ def cmd_serve(args):
         raise KanvasError("Use --tailscale or --host, not both: --tailscale serves on this computer and on its Tailscale address.")
     # One Kanvas serves the boards of every project; a second `serve` hands its board to it and returns.
     running = find_running(args.port, args.host) if args.port and local else None
+    if running and args.acp is not None:
+        raise KanvasError("Kanvas is already running. Stop it first or use --port 0 before --acp for a separate server.")
     if running and not path:
         print(f"Kanvas already runs at {running[0]}")
         return
@@ -2849,7 +3213,9 @@ def cmd_serve(args):
         if not args.no_open:
             webbrowser.open(board_url)
         return
+    agent = AcpAgent(path, args.acp) if args.acp is not None else None
     server = start_server(path, args.host, args.port, remember=state_file() if local else None)
+    server.acp = agent
     if args.tailscale:
         try:
             server.open_to_phone()
@@ -2870,6 +3236,8 @@ def cmd_serve(args):
         name, board_url = "", base_url
     others = [b["name"] for b in server.board_list() if b["name"] != unquote(name)]
     print(f"Open {board_url}  (Ctrl+C to stop)")
+    if agent:
+        print(f"Local ACP agent for this board: {agent.state['agent']}. Run it only in a project you trust.")
     if others:
         print(f"Also open from last time: {', '.join(others)}")
     if server.phone:
@@ -3184,6 +3552,8 @@ def build_parser():
     p.add_argument("--tailscale", action="store_true", help="also open the boards to your phone and other devices on your Tailscale network")
     p.add_argument("--saved", action="store_true", help="serve only the boards open last time, without a project of its own (for `kanvas service`)")
     p.add_argument("--no-open", action="store_true", help="do not open a browser")
+    p.add_argument("--acp", nargs=argparse.REMAINDER, metavar="COMMAND",
+                   help="enable a local ACP agent for this project. Put its command last, e.g. --acp opencode acp")
     p = add("close", cmd_close, "close this board without deleting its file; the last board stops Kanvas")
     p.add_argument("--port", type=int, default=DEFAULT_PORT,
                    help="look for Kanvas on this port and the next 19 (default: %(default)s)")

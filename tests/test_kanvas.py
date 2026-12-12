@@ -2482,6 +2482,115 @@ class ServerTests(TempBoard):
         return self.request("DELETE", "/api/boards/" + (name or self.name), b"{}",
                             headers if headers is not None else {"Content-Type": "application/json"})
 
+    def acp(self, mode):
+        self.server.acp = kanvas.AcpAgent(self.path, [sys.executable, os.path.join(ROOT, "tests", "acp_agent.py"), mode, "DV-02"])
+        self.endpoint = f"/{self.name}/api/acp"
+        self.headers = {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{self.port}",
+                        "If-Match": self.request("GET", self.api)[1]["ETag"]}
+        self.run_id = json.loads(self.request("GET", self.endpoint)[2])["run"]
+        return self.server.acp
+
+    def acp_post(self, action, **data):
+        body = json.dumps(dict(action=action, run=self.run_id, **data)).encode()
+        code, _, result = self.request("POST", self.endpoint, body, self.headers)
+        if code == 200:
+            self.run_id = json.loads(result)["run"]
+        return code
+
+    def wait_agent(self, agent):
+        for _ in range(250):
+            s = agent.snapshot()
+            if not s["active"] or s.get("request"):
+                return s
+            time.sleep(0.02)
+        self.fail(f"Agent did not answer: {s}")
+
+    def test_acp_is_opt_in_local_and_only_on_the_original_board(self):
+        args = kanvas.build_parser().parse_args(["serve", "--port", "0", "--acp", "copilot", "--acp", "--stdio"])
+        self.assertEqual(args.acp, ["copilot", "--acp", "--stdio"])
+        for flags in (["--saved"], ["--host", "0.0.0.0"]):
+            with self.assertRaisesRegex(kanvas.KanvasError, "local project"):
+                kanvas.cmd_serve(kanvas.build_parser().parse_args(["serve", *flags, "--acp", "test"]))
+        with self.assertRaisesRegex(kanvas.KanvasError, "already running"):
+            kanvas.cmd_serve(kanvas.build_parser().parse_args(["serve", "-b", self.path, "--port", str(self.port),
+                                                             "--acp", sys.executable]))
+        self.assertNotIn("Kanvas-ACP", self.request("GET", self.api)[1])
+        self.assertEqual(self.request("GET", f"/{self.name}/api/acp")[0], 404)
+        self.acp("end")
+        status, headers, _ = self.request("GET", self.api, headers={"If-None-Match": self.headers["If-Match"]})
+        self.assertEqual(status, 304)
+        self.assertEqual(headers["Kanvas-ACP"], kanvas.etag_of(self.request("GET", self.endpoint)[2]))
+        self.server.add_board(self.other_project())
+        self.assertEqual(self.request("GET", "/other/api/acp")[0], 404)
+        self.assertEqual(self.request("POST", "/other/api/acp", b"{}", self.headers)[0], 403)
+        for headers in ({"Origin": "https://example.org"}, {"X-Forwarded-For": "127.0.0.1"}):
+            self.assertEqual(self.request("POST", self.endpoint, b"{}", {**self.headers, **headers})[0], 403)
+        self.assertEqual(self.request("GET", self.endpoint, headers={"Forwarded": "for=127.0.0.1"})[0], 404)
+        self.assertEqual(self.request("POST", self.endpoint, b"{}", {"Content-Type": "application/json"})[0], 403)
+        self.assertEqual(self.request("POST", self.endpoint, b"[]", self.headers)[0], 400)
+        self.assertIsNone(self.server.acp.worker)
+
+    def test_acp_refuses_stale_and_unready_tasks_and_never_moves_the_card(self):
+        agent = self.acp("end")
+        for task_id in ("DV-01", "DV-03", "DV-04", "DV-99"):
+            self.assertEqual(self.acp_post("start", task=task_id), 409)
+        self.run_cli("note", "DV-02", "Changed elsewhere")
+        self.assertEqual(self.acp_post("start", task="DV-02"), 409)
+        self.assertIsNone(agent.worker)
+        before = self.raw()
+        self.headers["If-Match"] = self.request("GET", self.api)[1]["ETag"]
+        old = self.run_id
+        self.assertEqual(self.acp_post("start", task="DV-02"), 200)
+        self.assertEqual(self.wait_agent(agent)["status"], "Session ended")
+        self.run_id = old
+        self.assertEqual(self.acp_post("start", task="DV-02"), 409)
+        self.assertEqual(self.raw(), before)
+
+    def test_acp_protocol_failures_release_the_agent(self):
+        before = self.raw()
+        for mode, message in (("bad", "Agent error"), ("version", "ACP v1"), ("auth", "Sign in first"), ("exit", "disconnected")):
+            agent = self.acp(mode)
+            self.assertEqual(self.acp_post("start", task="DV-02"), 200)
+            self.assertIn(message, self.wait_agent(agent)["status"])
+            self.assertEqual(self.raw(), before)
+
+    def test_acp_permissions_are_one_time_and_bound_to_the_request(self):
+        agent = self.acp("reject")
+        self.assertEqual(self.acp_post("start", task="DV-02"), 200)
+        req = self.wait_agent(agent)["request"]
+        self.assertEqual(self.acp_post("start", task="DV-02"), 409)
+        self.assertEqual(self.acp_post("permission", request="old", option="allow_once"), 409)
+        self.assertEqual(self.acp_post("permission", request=req["id"], option="allow_always"), 409)
+        self.assertEqual(self.acp_post("permission", request=req["id"], option="reject_once"), 200)
+        self.assertEqual(self.acp_post("permission", request=req["id"], option="allow_once"), 409)
+        self.assertIn("refusal", self.wait_agent(agent)["status"])
+
+    def test_acp_cancel_and_board_close_resolve_pending_permissions(self):
+        for close in (False, True):
+            agent = self.acp("cancel")
+            self.assertEqual(self.acp_post("start", task="DV-02"), 200)
+            self.assertIn("request", self.wait_agent(agent))
+            if close:
+                self.assertEqual(self.close_board()[0], 200)
+                self.assertIsNone(self.server.acp)
+            else:
+                self.assertEqual(self.acp_post("cancel"), 200)
+            self.assertEqual(self.wait_agent(agent)["status"], "Stopped")
+            self.assertEqual(self.raw().count(b"Cancellation acknowledged"), 2 if close else 1)
+
+    def test_acp_stops_an_unresponsive_process(self):
+        agent = self.acp("stuck")
+        self.assertEqual(self.acp_post("start", task="DV-02"), 200)
+        for _ in range(250):
+            if agent.snapshot()["status"] == "Running tests":
+                break
+            time.sleep(0.02)
+        self.assertEqual(agent.snapshot()["status"], "Running tests")
+        proc = agent.session.proc
+        self.assertEqual(self.acp_post("cancel"), 200)
+        self.assertEqual(self.wait_agent(agent)["status"], "Stopped")
+        self.assertIsNotNone(proc.poll())
+
     def test_close_forgets_the_board_and_keeps_its_file(self):
         self.server.remember = os.path.join(self.dir, "state", "boards.json")
         other = self.other_project()

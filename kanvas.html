@@ -143,6 +143,11 @@ header.top > .tools > button, header.top > #help, .board-title { height: 30px; }
 .banner.error { background: color-mix(in srgb, var(--todo) 9%, var(--surface)); border-color: color-mix(in srgb, var(--todo) 35%, var(--border)); }
 .banner ul { margin: 0; padding-left: 18px; }
 .banner button { padding: 1px 8px; font-size: 12px; margin-left: auto; }
+#agent { align-items: center; flex-wrap: wrap; }
+#agent button { margin: 0; }
+#agent .activity { flex: 1; min-width: 6em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.agent-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto; font-size: 13px; }
+.dlg pre.agent-text { max-height: 45vh; padding: 10px; border-radius: 6px; background: var(--surface-2); font: 12px/1.5 var(--mono); }
 .banner code { font: 12px var(--mono); background: var(--surface-2); padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); overflow-wrap: anywhere; }
 
 /* Layout */
@@ -822,6 +827,7 @@ dialog.dlg[open]:has(> form > .help) { display: flex; flex-direction: column; }
 </header>
 <div id="problems" class="banner" hidden></div>
 <div id="lost" class="banner error" role="alert" hidden></div>
+<div id="agent" class="banner" hidden></div>
 <main>
   <aside id="panel" hidden aria-label="Task details" tabindex="-1"></aside>
   <section class="view" id="graph-view">
@@ -2075,7 +2081,7 @@ function setBoard(b) {
 // poll() returns { board, accept } so the version only moves when the page takes that board.
 // save(fn, base) returns { board, base }: what was written, and the board fn was applied to.
 function serverStore() {
-  let etag = null;
+  let etag = null, acp = null;
   const parse = async (r) => normalize(JSON.parse(await r.text()));
   // Errors that mean the page cannot reach the board carry `lost`.
   const lostError = (message) => Object.assign(new Error(message), { lost: true });
@@ -2090,14 +2096,18 @@ function serverStore() {
   const answered = (r) => (r.status === 404 ? Object.assign(lostError("this board was closed in Kanvas"), { closed: true }) : new Error(`server answered ${r.status}`));
   return {
     kind: "server",
+    get tag() { return etag; },
+    get acp() { return acp; },
     async load() {
       const r = await ask({ cache: "no-store" });
       if (!r.ok) throw answered(r);
+      acp = r.headers.get("Kanvas-ACP");
       etag = r.headers.get("ETag");
       return parse(r);
     },
     async poll() {
       const r = await ask({ cache: "no-store", headers: etag ? { "If-None-Match": etag } : {} });
+      if (r.ok || r.status === 304) acp = r.headers.get("Kanvas-ACP");
       if (r.status === 304) return null;
       if (!r.ok) throw answered(r);
       const tag = r.headers.get("ETag"), board = await parse(r);
@@ -2264,6 +2274,7 @@ async function poll() {
       if (seen === writes && !closingBoard && store.kind !== "memory" && store.kind !== "snapshot") setSync("ok");
       // A board read while a save ran may not match the version that save left: drop it and read again next time.
       if (fresh && !pending && writes === seen) { fresh.accept(); applyRemote(fresh.board); }
+      if (store.kind === "server" && store.acp !== agentTag) refreshAgent();
     } catch (e) {
       setSync("bad", e.message, e.lost, e.closed);
     }
@@ -4059,6 +4070,10 @@ function fillPanel(panel, t) {
     h("div", { class: "p-body" },
       title,
       nowCard(t, vs, ro, top),
+      agent?.task === t.id ? h("section", { class: "p-sec" },
+        h("div", { class: "section-head" }, agent.agent, " · ", agent.active ? "Live session" : "Last session"),
+        !agent.active ? h("div", { class: "agent-text" }, agent.status) : null,
+        agent.text ? h("div", { class: "agent-text" }, agent.text) : null) : null,
       desc ? h("section", { class: "p-sec" },
         t.desc || ui.editingDesc ? h("div", { class: "section-head" }, "Description",
           checks.length ? [h("span", { class: "lane-bar", title: `${done} of ${checks.length} checked` }, h("i", { style: `width:${(100 * done) / checks.length}%` })), h("span", { class: "count" }, `${done}/${checks.length}`)] : null,
@@ -4144,19 +4159,89 @@ function nowCard(t, vs, ro, note) {
   const ya = ro || editing || t.yolo || via || stop || !["proposed", "todo", "blocked"].includes(vs) ? null
     : { label: "YOLO up to here…", icon: "zap", run: () => startYolo(t, "on") };
   const moves = ro || editing ? [] : stateMoves(t);
+  const session = agent?.active && agent.task === t.id;
+  const run = !ro && vs === "todo" && agent && !agent.active ? runButton(t, agent, store.tag) : null;
   const gone = q && !ro && !editing ? h("button", { class: "dismiss", title: "No reply is coming in the chat: clear the question with a note", onclick: dismiss }, icon("x"), "Dismiss") : null;
   return h("div", { class: `now s-${q ? "ask" : vs}` },
     h("div", { class: "now-head" }, mark, headline, who, note && !ro && !editing ? noteEditBtn(t, note) : null),
     editing ? noteEditor(t, note)
       : note ? h("div", { class: "now-body md", html: markdown(q ? questionText(q) : cr ? changesText(cr) : note.text || ""), ondblclick: ro ? null : () => editNote(t, note) })
       : body ? h("div", { class: "now-body md" }, body) : null,
-    q && !editing ? h("div", { class: "now-hint" }, h("span", {}, `Reply in ${by}'s chat. This clears when ${by} carries on.`), gone) : null,
+    q && !editing && !session ? h("div", { class: "now-hint" }, h("span", {}, `Reply in ${by}'s chat. This clears when ${by} carries on.`), gone) : null,
     cr && !editing ? h("div", { class: "now-hint" }, h("span", {}, `Waiting for ${author} to revise it. The next note from an agent clears the request.`)) : null,
     mine && !q && !ro && !editing ? h("div", { class: "now-hint" }, h("span", {}, "You started it. An agent you tell to ", say(), " takes it over.")) : null,
     yolo,
     moves.length || ya ? h("div", { class: "now-actions" },
       moves.map((m) => h("button", { class: m.primary ? `primary to s-${m.to}` : m.danger ? "danger" : "", title: m.to && !m.primary ? `Moves it to ${LABEL[m.to]}` : null, onclick: m.run }, icon(m.icon), m.label)),
-      ya ? h("button", { class: "yolo-btn", onclick: ya.run }, icon(ya.icon), ya.label) : null) : null);
+      run, ya ? h("button", { class: "yolo-btn", onclick: ya.run }, icon(ya.icon), ya.label) : null) : null);
+}
+
+// Local ACP sessions are temporary. Board changes still arrive through the normal file poll.
+let agent = null, agentTag = null, agentRead = 0;
+
+async function refreshAgent(action = null, tag = store.tag) {
+  const id = ++agentRead, version = store.acp;
+  try {
+    if (!version) { agentTag = null; showAgent(null); return; }
+    const r = await fetch("api/acp", action ? {
+      method: "POST", headers: { "Content-Type": "application/json", "If-Match": tag },
+      body: JSON.stringify(action),
+    } : { cache: "no-store" });
+    const info = await r.json();
+    if (!r.ok) throw new Error(info.error || "Cannot reach the agent");
+    if (id === agentRead) {
+      agentTag = version;
+      showAgent(info);
+    }
+  } catch (e) {
+    if (action) toast(e.message, "error");
+  }
+}
+
+function runButton(t, session, tag) {
+  const start = async () => {
+    const ok = await modal(`Run ${session.agent} on ${t.id}?`, h("p", {},
+      "The agent can run commands and edit files with its own permissions. Continue only if you trust the agent and this project."),
+      { ok: "Run agent" });
+    if (ok) refreshAgent({ action: "start", task: t.id, run: session.run }, tag);
+  };
+  return h("button", { class: "run-agent", onclick: start }, "Run agent…");
+}
+
+function showAgent(next) {
+  if (sameJson(agent, next)) return;
+  const prev = agent, banner = $("#agent");
+  agent = next;
+  banner.hidden = !agent?.active;
+  banner.replaceChildren();
+  if (agent?.active) {
+    const { task, run, status, request, agent: name } = agent;
+    const answer = (action, data) => refreshAgent({ action, run, request: request.id, ...data });
+    banner.append(h("button", { onclick: () => goTask(null, task) }, task),
+      h("span", { class: "activity", role: "status" }, `${name} · ${request?.options ? "Permission requested" : status}`));
+    if (request?.options) {
+      const review = async () => {
+        const ok = await modal(`Allow ${name} to use a tool on ${task}?`,
+          [h("div", { class: "agent-text" }, request.title), h("pre", { class: "agent-text" }, request.detail)],
+          { ok: "Allow once", cancel: "Back" });
+        if (ok) answer("permission", { option: "allow_once" });
+      };
+      if (request.options.allow_once) banner.append(h("button", { class: "primary", onclick: review }, "Review…"));
+      if (request.options.reject_once) banner.append(h("button", { onclick: () => answer("permission", { option: "reject_once" }) }, "Reject"));
+    } else if (request) {
+      const reply = async () => {
+        const data = await modal(`Reply on ${task}`, h("label", { class: "field" }, request.question,
+          h("textarea", { name: "text", required: true, rows: 4, maxlength: 8000 })), { ok: "Send reply" });
+        if (data) answer("reply", { text: data.get("text") });
+      };
+      banner.append(h("button", { class: "primary", onclick: reply }, "Reply…"));
+    }
+    banner.append(h("button", { onclick: () => refreshAgent({ action: "cancel", run }) }, "Stop agent"));
+  } else if (agent && prev?.active) {
+    const task = agent.task;
+    toast(`${task} · ${agent.status}`, "", 5000, () => goTask(null, task));
+  }
+  if (ui.selected) renderPanel();
 }
 
 function stateMenu(t) {
