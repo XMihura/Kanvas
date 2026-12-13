@@ -55,15 +55,16 @@ replacement = '\1https://raw.githubusercontent.com/XMihura/Kanvas/main/img/'
 pattern = '\]\((?!https?://|#)'
 replacement = '](https://github.com/XMihura/Kanvas/blob/main/'
 
-# The wheel holds the same three files that `init` copies into a project,
+# The wheel holds the same files that `init` copies into a project,
 # side by side, so kanvas.py finds kanvas.html and SKILL.md next to itself.
 [tool.hatch.build.targets.wheel]
 bypass-selection = true
 
 [tool.hatch.build.targets.wheel.force-include]
 "kanvas.py" = "kanvas_board/__init__.py"
+"kanvas_bridges.py" = "kanvas_board/kanvas_bridges.py"
 "kanvas.html" = "kanvas_board/kanvas.html"
 "skill/SKILL.md" = "kanvas_board/SKILL.md"
 
 [tool.hatch.build.targets.sdist]
-include = ["/kanvas.py", "/kanvas.html", "/skill/SKILL.md", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+include = ["/kanvas.py", "/kanvas_bridges.py", "/kanvas.html", "/skill/SKILL.md", "/README.md", "/LICENSE", "/CHANGELOG.md"]

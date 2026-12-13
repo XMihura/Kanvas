@@ -177,6 +177,14 @@ def check(kanvas, project):
 
     copy = os.path.join(project, ".agents", "skills", "kanvas", "kanvas.py")
     expect(run([sys.executable, copy, "status"], project), TITLE, "the project copy of kanvas.py")
+    for cli in (kanvas, [sys.executable, copy]):
+        expect(run(cli + ["channel", "--help"], project), "--label", "the bundled adapter")
+    session = json.loads(run(kanvas + ["connect"], sub))["session"]
+    event = json.loads(run([sys.executable, copy, "wait", "--session", session, "--timeout", "0"], project))
+    if event["type"] != "timeout" or event["session"] != session:
+        raise CheckFailed(f"project copy did not resume the installed session: {event}")
+    run(kanvas + ["disconnect", "--session", session], project)
+    ok("installed and project commands share CLI sessions and include the push adapters")
     ok("the project copy runs for agents")
 
     with open(copy, encoding="utf-8") as f:
