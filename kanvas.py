@@ -1179,6 +1179,80 @@ def cmd_blocked(args):
             print(f"  waiting on {dep}  " + (f"{d['title']}  ({view_state(d, tasks)})" if d else "(missing)"))
 
 
+def watch_events(old, new):
+    old_map = task_map(old)
+    new_map = task_map(new)
+    events = []
+    for t in new.get("tasks", []):
+        k = t["id"].upper()
+        prev = old_map.get(k)
+        if prev is None:
+            if t.get("by") == "human":
+                events.append(("created", t["id"], t["title"], f"state: {t['state']}"))
+            continue
+        pstate, nstate = prev["state"], t["state"]
+        if pstate == "proposed" and nstate == "todo":
+            events.append(("approved", t["id"], t["title"], "proposed -> todo"))
+        elif pstate == "review" and nstate in ("todo", "doing"):
+            events.append(("sentback", t["id"], t["title"], f"review -> {nstate}"))
+        elif pstate == "review" and nstate == "done":
+            events.append(("accepted", t["id"], t["title"], "review -> done"))
+        elif nstate == "doing" and pstate != "doing" and started_by(t) == "human":
+            events.append(("started", t["id"], t["title"], "human pressed Start"))
+        if not prev.get("yolo") and t.get("yolo"):
+            events.append(("yolo", t["id"], t["title"], "run the chain up to here"))
+        if not prev.get("yolo_before") and t.get("yolo_before"):
+            events.append(("stop", t["id"], t["title"], "YOLO stops before this task"))
+        old_human_notes = sum(1 for n in prev.get("notes", []) if n.get("by") == "human")
+        new_human_notes = [n for n in t.get("notes", []) if n.get("by") == "human"]
+        for n in new_human_notes[old_human_notes:]:
+            text = " ".join((n.get("text") or "").split())[:300]
+            events.append(("note", t["id"], t["title"], text))
+    for prev in old.get("tasks", []):
+        if prev["id"].upper() not in new_map:
+            events.append(("deleted", prev["id"], prev["title"], f"was {prev['state']}"))
+    return events
+
+
+def cmd_watch(args):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    if args.interval <= 0:
+        raise KanvasError("--interval must be greater than 0")
+    path = board_path(args)
+    prev = load_board(path)
+    last_mtime = os.stat(path).st_mtime_ns
+    banner_stream = sys.stderr if args.json else sys.stdout
+    print(f"Watching {os.path.basename(path)} (Ctrl+C to stop)", file=banner_stream, flush=True)
+    try:
+        while True:
+            time.sleep(args.interval)
+            try:
+                st = os.stat(path)
+            except FileNotFoundError:
+                raise KanvasError(f"Board file is gone: {path}")
+            if st.st_mtime_ns == last_mtime:
+                continue
+            try:
+                new = load_board(path)
+            except (KanvasError, OSError):
+                continue
+            last_mtime = st.st_mtime_ns
+            for event, tid, title, text in watch_events(prev, new):
+                if args.json:
+                    print(json.dumps({"event": event, "id": tid, "title": title, "text": text}, ensure_ascii=False), flush=True)
+                else:
+                    quoted = json.dumps(title, ensure_ascii=False)
+                    if event == "note":
+                        text = json.dumps(text, ensure_ascii=False)
+                    print(f"{event:<8} {tid:<6} {quoted:<24} {text}", flush=True)
+            prev = new
+    except KeyboardInterrupt:
+        return 0
+
+
 def cmd_check(args):
     path = board_path(args)
     board = load_board(path)
@@ -3082,6 +3156,7 @@ workflow:  proposed -> todo -> doing -> review -> done
 
 examples:
   %(prog)s status
+  %(prog)s watch
   %(prog)s start DV-02
   %(prog)s finish DV-02 -m "Implemented the parser; 14 tests pass"
   %(prog)s propose Development "Add retries" "Retry failed uploads" --deps DV-02
@@ -3121,6 +3196,9 @@ def build_parser():
     add("ready", cmd_ready, "tasks that can be started now")
     add("blocked", cmd_blocked, "blocked tasks and what they wait on")
     add("check", cmd_check, "validate the board (exit code 1 on errors)")
+    p = add("watch", cmd_watch, "print one line per action the human takes in the board (read-only); for agent harnesses")
+    p.add_argument("--json", action="store_true", help="one JSON object per line")
+    p.add_argument("--interval", type=float, default=1.0, metavar="SECONDS", help="how often to look (default: 1)")
 
     p = add("start", cmd_start, "start a ready task (todo -> doing), or take over one the human started in the board")
     p.add_argument("id")
