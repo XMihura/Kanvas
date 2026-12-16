@@ -222,11 +222,11 @@ You type `kanvas <command>`; `kanvas -h` lists the commands and `kanvas <command
 | `note ID TEXT` | Append a note; descriptions stay as the human wrote them |
 | `attach ID IMAGE [IMAGE ...] [-m TEXT]` | Append a note with images, such as screenshots; PNG, JPEG, GIF and WebP up to 10 MB |
 | `ask ID QUESTION` | Show that the agent waits for your reply in its conversation, until its next note |
-| `propose GROUP TITLE [DESC] [--deps ID ...]` | Propose a task |
+| `propose GROUP TITLE [DESC] [--deps ID ...] [--estimate DURATION]` | Propose a task, with an optional time estimate (e.g. `45m`, `1.5h`) |
 | `add-group NAME [--prefix XX]` | Create a group |
-| `batch` | Propose many groups and tasks from JSON on stdin |
+| `batch` | Propose many groups and tasks from JSON on stdin (tasks may include `"estimate"`) |
 | `depend ID ON [ON ...]` | Add dependencies |
-| `edit ID [--title T] [--group G] [--desc D]` | Revise a proposal that is not approved yet |
+| `edit ID [--title T] [--group G] [--desc D] [--estimate DURATION]` | Revise a proposal that is not approved yet |
 | `withdraw ID [ID ...]` | Delete proposals that are not approved yet |
 | `undepend ID ON [ON ...]` | Remove dependencies from a proposal |
 | `check` | Validate the board; exit code 1 on errors |
@@ -284,7 +284,7 @@ Writes take a short lock and replace the file atomically, so several agents and 
 }
 ```
 
-States are `proposed`, `todo`, `doing`, `review` and `done`; blocked is computed. `"yolo": true` on a task puts it and everything it depends on under YOLO, and `"yolo_before": true` puts only what it depends on under YOLO, so agents stop before the task. `"at"` and `"by"` on a task say when it was created and by whom: the agent that proposed it, or `"human"` for tasks made in the browser. `"started"` says who started the task's current run and when, with `"human"` for a start in the browser; it goes when the task goes back to to do. A note edited in the browser gets an `"edited"` time next to its original `"at"`. A new task takes the highest number in its group plus one, so when the last task of a group is deleted or rejected, the next new task gets its ID. The CLI and the browser write the same canonical formatting, so diffs show only real changes. Unknown fields are preserved. See [`examples/drone.json`](examples/drone.json) for a complete board.
+States are `proposed`, `todo`, `doing`, `review` and `done`; blocked is computed. `"yolo": true` on a task puts it and everything it depends on under YOLO, and `"yolo_before": true` puts only what it depends on under YOLO, so agents stop before the task. `"at"` and `"by"` on a task say when it was created and by whom: the agent that proposed it, or `"human"` for tasks made in the browser. `"started"` says who started the task's current run and when, with `"human"` for a start in the browser; it goes when the task goes back to to do. `"estimate"` is an optional expected duration in whole minutes; cards show how much time is left and the expected local finish time along the longest unfinished dependency chain, turning red once a running task goes a full minute over. A note edited in the browser gets an `"edited"` time next to its original `"at"`. A new task takes the highest number in its group plus one, so when the last task of a group is deleted or rejected, the next new task gets its ID. The CLI and the browser write the same canonical formatting, so diffs show only real changes. Unknown fields are preserved. See [`examples/drone.json`](examples/drone.json) for a complete board.
 
 ### Images
 

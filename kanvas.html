@@ -245,6 +245,9 @@ button.yolo-go, button.yolo-go:hover { border: 0; color: var(--yolo-ink); font-w
 .card-foot .who > .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .card-foot .live { margin-right: 1px; }
 .card-foot .q { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.card-foot .eta { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.card-foot .eta.late { color: var(--danger); }
+.card-foot .eta.idle { opacity: .7; }
 .handle { position: absolute; right: -8px; top: 50%; width: 16px; height: 16px; margin-top: -8px; border-radius: 50%; background: var(--surface); border: 2px solid var(--c); opacity: 0; cursor: crosshair; transition: opacity .15s, scale .15s; }
 .handle.in { right: auto; left: -8px; }
 #world.vertical .handle { right: auto; top: auto; left: 50%; bottom: -8px; margin: 0 0 0 -8px; }
@@ -329,6 +332,10 @@ button.yolo-go, button.yolo-go:hover { border: 0; color: var(--yolo-ink); font-w
 .pick.badge:hover { background: color-mix(in srgb, var(--c) 28%, transparent); }
 .gpick { gap: 6px; border-color: transparent; background: transparent; color: var(--muted); }
 .gpick:hover { color: var(--text); background: var(--surface-2); border-color: transparent; }
+.est-input { width: 64px; height: 24px; padding: 0 6px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.est-input:hover { border-color: var(--border); background: var(--surface-2); color: var(--text); }
+.est-input:focus { border-color: var(--accent); background: var(--surface); color: var(--text); outline: none; }
+.est-view { display: inline-flex; align-items: center; height: 24px; padding: 0 4px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ctx-menu .lbl .gtag { vertical-align: -2px; margin-right: 8px; }
 .ctx-menu .lbl .dot { display: inline-block; margin-right: 8px; }
 .p-body { padding: 14px 16px 28px; display: flex; flex-direction: column; gap: 16px; }
@@ -1034,6 +1041,7 @@ function normalize(b) {
     t.desc = String(t.desc || "");
     t.deps = Array.isArray(t.deps) ? t.deps.map(String) : [];
     for (const flag of ["yolo", "yolo_before"]) if (t[flag]) t[flag] = true; else delete t[flag];
+    if (!(Number.isInteger(t.estimate) && t.estimate > 0)) delete t.estimate;
     t.notes = Array.isArray(t.notes) ? t.notes.filter(isObj) : [];
   }
   return b;
@@ -1056,7 +1064,7 @@ function canonical(b) {
   const out = { kanvas: 1, title: b.title || "" };
   out.groups = b.groups.map((g) => ordered(g, ["id", "name"], ["id", "name"]));
   out.tasks = b.tasks.map((t) => {
-    const o = ordered(t, ["id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before"], ["id", "title", "state"]);
+    const o = ordered(t, ["id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before", "estimate"], ["id", "title", "state"]);
     if (o.notes) o.notes = o.notes.map((n) => ordered(n, ["at", "by", "edited", "text"], ["at", "by", "text"]));
     return o;
   });
@@ -2798,6 +2806,73 @@ function cardLabel(t, vs, waits) {
   return compact(`${t.id} ${t.title}`, q ? "Waiting for you" : LABEL[vs], who || null).join(", ");
 }
 
+function span(min) {
+  const h = Math.floor(min / 60), m = min % 60;
+  return h && m ? `${h}h ${m}m` : h ? `${h}h` : `${m}m`;
+}
+
+function clock(ms) {
+  const d = new Date(ms), now = new Date();
+  const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) return time;
+  return `${d.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
+}
+
+function parseDuration(value) {
+  const s = String(value == null ? "" : value).trim().toLowerCase();
+  if (!s) throw new Error("Estimate is empty: use minutes or hours, e.g. 45m, 1.5h, 1h30m, or 90");
+  let m, total;
+  if ((m = /^(\d+)$/.exec(s))) total = Number(m[1]);
+  else if ((m = /^(\d+)m$/.exec(s))) total = Number(m[1]);
+  else if ((m = /^(\d+(?:\.\d+)?)h$/.exec(s))) total = Math.round(Number(m[1]) * 60);
+  else if ((m = /^(\d+)h\s*(\d+)m$/.exec(s))) total = Number(m[1]) * 60 + Number(m[2]);
+  else throw new Error(`Invalid estimate "${value}": use minutes or hours, e.g. 45m, 1.5h, 1h30m, or 90`);
+  if (!(Number.isInteger(total) && total >= 1)) throw new Error(`Invalid estimate "${value}": must be at least 1 minute`);
+  return total;
+}
+
+function etaOf(t) {
+  if (!t.estimate || t.state === "review" || t.state === "done") return null;
+  const now = Date.now();
+  const leftOf = (x) => {
+    if (!x.estimate || x.state === "review" || x.state === "done") return 0;
+    if (x.state === "doing") {
+      const at = x.started && x.started.at ? Date.parse(x.started.at) : NaN;
+      if (Number.isFinite(at)) return Math.max(1, Math.round(x.estimate - (now - at) / 60000));
+    }
+    return x.estimate;
+  };
+  let late = 0;
+  if (t.state === "doing" && t.started && t.started.at) {
+    const at = Date.parse(t.started.at);
+    if (Number.isFinite(at)) {
+      const over = Math.floor((now - at) / 60000 - t.estimate);
+      if (over >= 1) late = over;
+    }
+  }
+  const memo = new Map(), visiting = new Set(), missing = new Set();
+  const finishOf = (x) => {
+    if (x.state === "done") return now;
+    const k = key(x.id);
+    if (memo.has(k)) return memo.get(k);
+    if (visiting.has(k)) return now;
+    visiting.add(k);
+    let base = now;
+    for (const depId of x.deps) {
+      const d = get(depId);
+      if (!d || d.state === "done") continue;
+      if (!d.estimate && d.state !== "review") missing.add(d.id);
+      const df = finishOf(d);
+      if (df > base) base = df;
+    }
+    visiting.delete(k);
+    const fin = base + leftOf(x) * 60000;
+    memo.set(k, fin);
+    return fin;
+  };
+  return { left: leftOf(t), late, finish: finishOf(t), missing: [...missing] };
+}
+
 function cardFoot(t) {
   const vs = vstate(t), notes = t.notes.length, q = openQuestion(t), w = vs === "doing" || vs === "review" ? worker(t) : null;
   let left = null;
@@ -2816,7 +2891,12 @@ function cardFoot(t) {
   } else {
     left = h("span", { class: "grow" });
   }
-  return h("div", { class: "card-foot" }, left, notes ? h("span", { title: `${notes} note${notes > 1 ? "s" : ""}` }, icon("note"), ` ${notes}`) : null);
+  const e = etaOf(t);
+  const eta = e ? h("span", {
+    class: `eta${e.late ? " late" : ""}${t.state === "proposed" ? " idle" : ""}`,
+    title: `${span(e.left)} left${e.late ? ` (${span(e.late)} over)` : ""}. Counting unfinished dependencies with no breaks, expected finish at ${clock(e.finish)}${e.missing.length ? ` (excluding ${e.missing.join(", ")}, which ${e.missing.length === 1 ? "has" : "have"} no estimate)` : ""}.`,
+  }, `⏱ ${span(e.left)}${e.late ? ` +${span(e.late)}` : ""} · ${clock(e.finish)}`) : null;
+  return h("div", { class: "card-foot" }, left, eta, notes ? h("span", { title: `${notes} note${notes > 1 ? "s" : ""}` }, icon("note"), ` ${notes}`) : null);
 }
 
 const isYoloTarget = (t) => yoloActive(t) && same(yoloVia(t), t.id);
@@ -3968,6 +4048,41 @@ function fillPanel(panel, t) {
   const g = board.groups.find((x) => x.id === t.group);
   const gColor = g ? groupColor(g) : "var(--faint)";
   const below = (fn, right) => (e) => dropdown(e.currentTarget, fn(), { alignRight: right, gap: 4 });
+  let estCtrl = null;
+  if (ro || t.state === "done") {
+    if (t.estimate) estCtrl = h("span", { class: "est-view", title: "Estimate" }, `⏱ ${span(t.estimate)}`);
+  } else {
+    const estInput = h("input", {
+      class: "est-input",
+      type: "text",
+      value: t.estimate ? span(t.estimate) : "",
+      placeholder: "Est.",
+      "aria-label": "Estimate",
+      title: "Estimate, e.g. 45m, 1.5h, 1h30m",
+      spellcheck: "false",
+    });
+    const saveEst = () => {
+      const raw = estInput.value.trim();
+      if (!raw) {
+        if (t.estimate) commit((b) => { const x = b.tasks.find((y) => same(y.id, t.id)); if (x) delete x.estimate; });
+        return;
+      }
+      try {
+        const min = parseDuration(raw);
+        if (min !== t.estimate) commit((b) => { const x = b.tasks.find((y) => same(y.id, t.id)); if (x) x.estimate = min; });
+        else estInput.value = span(t.estimate);
+      } catch (err) {
+        toast(err.message, "error");
+        estInput.value = t.estimate ? span(t.estimate) : "";
+      }
+    };
+    estInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); saveEst(); focusPanel(); }
+      if (e.key === "Escape") { estInput.value = t.estimate ? span(t.estimate) : ""; focusPanel(); }
+    });
+    estInput.addEventListener("blur", saveEst);
+    estCtrl = estInput;
+  }
   const head = h("div", { class: "p-head" },
     h("button", { class: "ghost p-back", "aria-label": `Back to the ${ui.view}`, onclick: () => select(null) }, icon("left")),
     h("button", { class: "cid", title: "Copy ID", onclick: () => copy(t.id) }, t.id),
@@ -3975,6 +4090,7 @@ function fillPanel(panel, t) {
       : h("button", { class: `pick badge s-${vs}`, title: "Change the state", "aria-haspopup": "menu", "aria-expanded": "false", onclick: below(() => stateMenu(t)) }, LABEL[vs], icon("chevron")),
     ro ? (g ? h("span", { class: "gpick pick", title: g.name }, groupTag(gColor), h("span", { class: "gname" }, g.name)) : null)
       : h("button", { class: "gpick pick", title: g ? `${g.name}. Change the group` : "Change the group", "aria-haspopup": "menu", "aria-expanded": "false", onclick: below(() => groupMenu(t)) }, groupTag(gColor), h("span", { class: "gname" }, g ? g.name : "No group"), icon("chevron")),
+    estCtrl,
     h("span", { class: "spacer" }),
     h("button", { class: "ghost icon-btn", title: "More", "aria-label": "More actions", "aria-haspopup": "menu", "aria-expanded": "false", onclick: below(() => panelMenu(t), true) }, icon("more")),
     h("button", { class: "ghost icon-btn p-close", title: "Close (Esc)", "aria-label": "Close", onclick: () => select(null) }, icon("x")));
@@ -5859,7 +5975,14 @@ function setupChrome() {
     if (board && id && get(id) && !same(id, ui.selected)) select(id);
     else if (board && !id && ui.selected) select(null);
   });
-  setInterval(() => { if (board && ui.view === "graph") for (const t of board.tasks) if (t.notes.length && cardEls.has(key(t.id))) fillCard(cardEls.get(key(t.id)), t); }, 60000);
+  setInterval(() => {
+    if (!board) return;
+    if (ui.view === "graph") {
+      for (const t of board.tasks) if ((t.notes.length || t.estimate) && cardEls.has(key(t.id))) fillCard(cardEls.get(key(t.id)), t);
+    } else if (board.tasks.some((t) => t.estimate)) {
+      renderKanban();
+    }
+  }, 60000);
   setupGraphInput();
   setupBoardInput();
   setupMenus();

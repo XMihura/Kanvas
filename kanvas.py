@@ -16,6 +16,7 @@ import errno
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -50,7 +51,8 @@ PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9]{0,5}$")
 UNGROUPED_PREFIX = "G"
 # Keys added after the first release go last: older versions write the keys they do not know after the ones they
 # know, so they write the same file.
-TASK_KEYS = ("id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before")
+TASK_KEYS = ("id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before",
+             "estimate")
 REQUIRED_TASK_KEYS = ("id", "title", "state")
 GROUP_KEYS = ("id", "name")
 NOTE_KEYS = ("at", "by", "edited", "text")
@@ -142,6 +144,11 @@ def parse_board(text):
         t["notes"] = [n for n in notes if isinstance(n, dict)] if isinstance(notes, list) else []
         if not all(isinstance(n.get("text", ""), str) for n in t["notes"]):
             raise KanvasError(f"Task {t['id']}: note 'text' must be a string")
+        est = t.get("estimate")
+        if isinstance(est, (int, float)) and not isinstance(est, bool) and math.isfinite(est) and est > 0 and est == int(est):
+            t["estimate"] = int(est)
+        else:
+            t.pop("estimate", None)
     return board
 
 
@@ -639,7 +646,61 @@ def add_group(board, name, prefix=None):
     return group, True
 
 
-def add_task(board, title, group=None, desc="", deps=(), state="proposed", by=None):
+def parse_duration(value):
+    if isinstance(value, bool):
+        raise KanvasError(f"Invalid estimate {value!r}: use minutes or hours, e.g. 45m, 1.5h, 1h30m, or 90")
+    if isinstance(value, (int, float)):
+        if math.isfinite(value) and value > 0 and value == int(value):
+            return int(value)
+        raise KanvasError(f"Invalid estimate {value!r}: use a positive integer number of minutes, or e.g. 45m, 1.5h, 1h30m")
+    if not isinstance(value, str):
+        raise KanvasError(f"Invalid estimate {value!r}: use minutes or hours, e.g. 45m, 1.5h, 1h30m, or 90")
+    s = value.strip().lower()
+    if not s:
+        raise KanvasError("Estimate is empty: use minutes or hours, e.g. 45m, 1.5h, 1h30m, or 90")
+    m = re.fullmatch(r"(\d+)", s)
+    if m:
+        total = int(m.group(1))
+    else:
+        m = re.fullmatch(r"(\d+)m", s)
+        if m:
+            total = int(m.group(1))
+        else:
+            m = re.fullmatch(r"(\d+(?:\.\d+)?)h", s)
+            if m:
+                total = int(float(m.group(1)) * 60 + 0.5)
+            else:
+                m = re.fullmatch(r"(\d+)h\s*(\d+)m", s)
+                if m:
+                    total = int(m.group(1)) * 60 + int(m.group(2))
+                else:
+                    raise KanvasError(f"Invalid estimate {value!r}: use minutes or hours, e.g. 45m, 1.5h, 1h30m, or 90")
+    if total < 1:
+        raise KanvasError(f"Invalid estimate {value!r}: must be at least 1 minute")
+    return total
+
+
+def format_duration(minutes):
+    h, m = divmod(int(minutes), 60)
+    if h and m:
+        return f"{h}h {m}m"
+    if h:
+        return f"{h}h"
+    return f"{m}m"
+
+
+def _parse_iso(iso):
+    if not isinstance(iso, str) or not iso:
+        return None
+    s = iso[:-1] + "+00:00" if iso.endswith("Z") else iso
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def add_task(board, title, group=None, desc="", deps=(), state="proposed", by=None, estimate=None):
     title = " ".join(str(title or "").split())
     if not title:
         raise KanvasError("Task title is empty")
@@ -662,6 +723,8 @@ def add_task(board, title, group=None, desc="", deps=(), state="proposed", by=No
         "desc": (desc or "").strip(),
         "notes": [],
     }
+    if estimate is not None:
+        task["estimate"] = estimate
     board["tasks"].append(task)
     return task
 
@@ -931,6 +994,21 @@ def print_task(board, task):
         print(f"Revise: the human asked for changes (see the notes); change the proposal with "
               f"`{command_line('edit ' + task['id'])}` and say what you changed with -m, which answers the request")
     print(f"Group:  {group_label(board, task.get('group'))}")
+    if task.get("estimate"):
+        est = task["estimate"]
+        extra = ""
+        if task["state"] == "doing":
+            started = task.get("started")
+            dt = _parse_iso(started.get("at") if isinstance(started, dict) else None)
+            if dt is not None:
+                elapsed = (datetime.now(timezone.utc) - dt).total_seconds() / 60.0
+                left = max(1, int(est - elapsed + 0.5))
+                late = math.floor(elapsed - est)
+                if late >= 1:
+                    extra = f" (about {format_duration(left)} left, {format_duration(late)} over)"
+                else:
+                    extra = f" (about {format_duration(left)} left)"
+        print(f"Estimate: {format_duration(est)}{extra}")
     if task.get("by"):
         print(f"By:     {task['by']}" + (f", {task['at']}" if task.get("at") else ""))
     via = cover.get(task["id"].upper())
@@ -1363,10 +1441,11 @@ def cmd_ask(args):
 def cmd_propose(args):
     path = board_path(args)
     desc = read_input(args.desc, args.stdin, args.file, "description")
+    estimate = parse_duration(args.estimate) if args.estimate is not None else None
 
     def op(board):
         group = None if args.group in ("-", "") else find_group(board, args.group)
-        return add_task(board, args.title, group, desc, args.deps or [], by=actor(args))
+        return add_task(board, args.title, group, desc, args.deps or [], by=actor(args), estimate=estimate)
 
     t = mutate(path, op)
     deps = f", depends on {', '.join(t['deps'])}" if t["deps"] else ""
@@ -1441,7 +1520,13 @@ def batch_items(spec):
             deps = [deps]
         if deps is not None and not (isinstance(deps, list) and all(isinstance(r, str) for r in deps)):
             raise KanvasError(f"Task '{title}': \"{deps_key}\" must be a task ID or title, or a list of them")
-        out_tasks.append({"title": title, "group": group or "", "desc": desc or "", "deps": deps or []})
+        est = item.get("estimate")
+        if est is not None:
+            try:
+                est = parse_duration(est)
+            except KanvasError as e:
+                raise KanvasError(f"Task '{title}': {e}")
+        out_tasks.append({"title": title, "group": group or "", "desc": desc or "", "deps": deps or [], "estimate": est})
     return out_groups, out_tasks
 
 
@@ -1468,7 +1553,7 @@ def cmd_batch(args):
                 deps = [resolve_ref(board, r, titles) for r in item["deps"]]
             except KanvasError as e:
                 raise KanvasError(f"Task '{item['title']}': {e}")
-            t = add_task(board, item["title"], group, item["desc"], deps, by=actor(args))
+            t = add_task(board, item["title"], group, item["desc"], deps, by=actor(args), estimate=item["estimate"])
             titles[t["title"].lower()] = t["id"]
             new_tasks.append(t)
         return new_groups, new_tasks
@@ -1527,8 +1612,11 @@ def cmd_edit(args):
     has_desc = args.new_desc is not None or args.stdin or bool(args.file)
     desc = read_input(args.new_desc, args.stdin, args.file, "description") if has_desc else None
     note = read_input(args.message, what="note") if args.message else ""
-    if args.title is None and args.group is None and not has_desc:
-        raise KanvasError("Nothing to change: give --title, --group, or a description (--desc, --stdin or --file)")
+    if args.title is None and args.group is None and not has_desc and args.estimate is None:
+        raise KanvasError("Nothing to change: give --title, --group, --estimate, or a description (--desc, --stdin or --file)")
+    estimate = None
+    if args.estimate is not None and args.estimate != "-":
+        estimate = parse_duration(args.estimate)
 
     def op(board):
         t = find_proposal(board, args.id)
@@ -1549,6 +1637,13 @@ def cmd_edit(args):
         if desc is not None and desc != t.get("desc", ""):
             t["desc"] = desc
             changed.append("description")
+        if args.estimate is not None:
+            if estimate != t.get("estimate"):
+                if estimate is None:
+                    t.pop("estimate", None)
+                else:
+                    t["estimate"] = estimate
+                changed.append("estimate")
         if note:
             add_note(t, note, actor(args))
         return t, changed, requested
@@ -3154,6 +3249,7 @@ def build_parser():
     p.add_argument("title")
     p.add_argument("desc", nargs="?")
     p.add_argument("--deps", "--depends-on", nargs="+", metavar="ID", help="tasks this one depends on")
+    p.add_argument("--estimate", metavar="DURATION", help="expected time, e.g. 45m or 1.5h")
     text_sources(p, "description")
     p = add("add-group", cmd_add_group, "create a group of tasks")
     p.add_argument("name")
@@ -3168,6 +3264,7 @@ def build_parser():
     p.add_argument("--title")
     p.add_argument("--group", help="group name or prefix, or - for none")
     p.add_argument("--desc", dest="new_desc", metavar="DESC", help="new description")
+    p.add_argument("--estimate", metavar="DURATION", help="expected time, e.g. 45m or 1.5h")
     p.add_argument("-m", "--message", help="optional note on why")
     text_sources(p, "description")
     p = add("withdraw", cmd_withdraw, "delete proposals that are not approved yet")
