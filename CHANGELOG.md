@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- `kanvas watch`: a read-only command that prints one flushed line (or one JSON object with `--json`) whenever the human acts in the board (creates, approves, starts, sends back, accepts from review, turns on YOLO or YOLO stop, adds a note, or deletes a task), ignoring agent actions and YOLO auto-done so agent harnesses can react immediately without polling `status`
+
 ## v0.5.0 — 2026-11-09
 - Images in descriptions and notes: paste or drop one into the editor, and it is kept next to the board in `kanvas-files/`, named by a hash of its bytes, with ordinary Markdown pointing to it; click an image to see it at full size. Agents attach screenshots with `attach ID IMAGE ... [-m TEXT]`. `export` puts the images inside the snapshot, and `check` warns about images that are missing or that nothing uses. PNG, JPEG, GIF and WebP up to 10 MB; images from the web stay links
 - Preview images before creating a task, with removable thumbnails and uploads deferred until creation (#56, thanks to @JMAgundezG). New notes and note edits use the same previews and upload only when saved; cancelling before saving leaves no uploads. New-note previews stay with their task when switching tasks, and failed uploads or saves keep the draft for retry (#59)

@@ -230,6 +230,7 @@ You type `kanvas <command>`; `kanvas -h` lists the commands and `kanvas <command
 | `withdraw ID [ID ...]` | Delete proposals that are not approved yet |
 | `undepend ID ON [ON ...]` | Remove dependencies from a proposal |
 | `check` | Validate the board; exit code 1 on errors |
+| `watch [--json] [--interval SECONDS]` | Stream one line (or JSON object with `--json`) per human action in the board (read-only), so agent harnesses can react without polling |
 | `serve [--port N] [--host H] [--tailscale]` | Open the board in the browser; when Kanvas already runs for another project, open the board there and return. In a project without a board, offer to create one first. `--tailscale` also opens the boards to your phone over Tailscale |
 | `close [--port N]` | Close the current project’s board (or `-b PATH`) without deleting its file; closing the last board stops Kanvas |
 | `serve --saved` | Serve only the boards open last time, without a project of its own; what `service` runs |

@@ -61,6 +61,14 @@ To stop halfway, run `pause ID -m "Where I left off and why"`.
 
 When you need the human's answer before going on, run `ask ID "the question"`, ask the same question in the conversation, and stop. The board then shows the task waiting for them, with a notification. When they reply, record the answer with `note ID "..."`; the next note ends the wait.
 
+### React to the board as it changes
+
+If your harness can read the output of a background process, run `kanvas watch --json` (read-only) to receive one JSON line per human action on the board instead of polling `status`:
+
+- `started` and `yolo` mean start work now (`start ID` takes over a task the human started in the board).
+- `sentback` and `note` mean read the new notes with `show ID` and address the feedback.
+- Pushes, merges, deployments, and anything that leaves this machine still require asking the human in the chat.
+
 ## Planning
 
 When asked to plan, get to know the work first: what is already there (code, documents, the board itself) and what the user wants from the board. Tasks can be large milestones the user checks now and then, or small steps they follow closely; size them to how the user wants to work, and ask when it is unclear. Propose the plan in one batch:
@@ -116,6 +124,7 @@ The human decides from what you write on the board: whether to approve a proposa
 | `withdraw ID [ID ...]` | Delete proposals |
 | `undepend ID ON [ON ...]` | Remove dependencies from a proposal |
 | `check` | Validate the board |
+| `watch [--json] [--interval SECONDS]` | Print one line per human action in the board (read-only); for agent harnesses |
 
 Notes and proposals record your name, so the human can tell who did what. Sign with the name of your tool: `claude-code`, `cursor`, `codex`, `gemini`, `copilot`, `opencode`, or another short name for it. Pass `--as cursor` to each command, or set `KANVAS_AGENT=cursor` once if your shell keeps environment variables between commands. When several agents of one tool share the board, add what each one does, as in `cursor-docs`. Unsigned notes show as `agent`.
 

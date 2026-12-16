@@ -4086,5 +4086,110 @@ class LayoutTests(unittest.TestCase):
                 self.assertEqual(m["behind"], 0)
 
 
+class WatchTests(unittest.TestCase):
+    def board(self, *tasks):
+        b = kanvas.new_board("Watch")
+        b["tasks"] = list(tasks)
+        return b
+
+    def test_no_changes_produces_empty_list(self):
+        b = self.board(task("DV-01", "todo"))
+        self.assertEqual(kanvas.watch_events(b, b), [])
+
+    def test_created_by_human_only(self):
+        old = self.board()
+        new = self.board(
+            dict(task("DV-01", "todo"), by="human"),
+            dict(task("DV-02", "proposed"), by="codex"),
+        )
+        events = kanvas.watch_events(old, new)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0][:3], ("created", "DV-01", "Task DV-01"))
+
+    def test_approved(self):
+        old = self.board(task("DV-01", "proposed"))
+        new = self.board(task("DV-01", "todo"))
+        self.assertEqual(kanvas.watch_events(old, new), [("approved", "DV-01", "Task DV-01", "proposed -> todo")])
+
+    def test_started_by_human_only(self):
+        old = self.board(task("DV-01", "todo"), task("DV-02", "todo"))
+        new = self.board(
+            dict(task("DV-01", "doing"), started={"at": "2026-11-09T10:00:00Z", "by": "human"}),
+            dict(task("DV-02", "doing"), started={"at": "2026-11-09T10:00:00Z", "by": "codex"}),
+        )
+        self.assertEqual(kanvas.watch_events(old, new), [("started", "DV-01", "Task DV-01", "human pressed Start")])
+
+    def test_sentback_to_todo_and_doing(self):
+        old = self.board(task("DV-01", "review"), task("DV-02", "review"))
+        new = self.board(
+            task("DV-01", "todo"),
+            dict(task("DV-02", "doing"), started={"at": "2026-11-09T10:00:00Z", "by": "human"}),
+        )
+        self.assertEqual(kanvas.watch_events(old, new), [
+            ("sentback", "DV-01", "Task DV-01", "review -> todo"),
+            ("sentback", "DV-02", "Task DV-02", "review -> doing"),
+        ])
+
+    def test_accepted_only_from_review_not_yolo_autodone(self):
+        old = self.board(task("DV-01", "review"), task("DV-02", "doing"), task("DV-03", "todo"))
+        new = self.board(task("DV-01", "done"), task("DV-02", "done"), task("DV-03", "done"))
+        self.assertEqual(kanvas.watch_events(old, new), [("accepted", "DV-01", "Task DV-01", "review -> done")])
+
+    def test_yolo_and_stop(self):
+        old = self.board(task("DV-01", "todo"), task("DV-02", "todo"))
+        new = self.board(dict(task("DV-01", "todo"), yolo=True), dict(task("DV-02", "todo"), yolo_before=True))
+        self.assertEqual(kanvas.watch_events(old, new), [
+            ("yolo", "DV-01", "Task DV-01", "run the chain up to here"),
+            ("stop", "DV-02", "Task DV-02", "YOLO stops before this task"),
+        ])
+
+    def test_human_note_only_and_truncated_to_300_chars(self):
+        long_text = "x" * 350
+        old = self.board(task("DV-01", "doing", notes=[{"at": "2026-11-09T09:00:00Z", "by": "human", "text": "Old"}]))
+        new = self.board(task("DV-01", "doing", notes=[
+            {"at": "2026-11-09T09:00:00Z", "by": "human", "text": "Old"},
+            {"at": "2026-11-09T09:05:00Z", "by": "codex", "text": "Agent reply"},
+            {"at": "2026-11-09T09:10:00Z", "by": "human", "text": long_text},
+        ]))
+        events = kanvas.watch_events(old, new)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0][:3], ("note", "DV-01", "Task DV-01"))
+        self.assertEqual(len(events[0][3]), 300)
+
+    def test_deleted(self):
+        old = self.board(task("DV-01", "todo"))
+        new = self.board()
+        self.assertEqual(kanvas.watch_events(old, new), [("deleted", "DV-01", "Task DV-01", "was todo")])
+
+    def test_watch_command_streams_json_on_mutate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "kanvas.json")
+            b = self.board(dict(task("DV-01", "proposed"), title="Añadir caché"))
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(kanvas.dumps(b))
+            proc = subprocess.Popen(
+                [sys.executable, os.path.join(ROOT, "kanvas.py"), "-b", path, "watch", "--json", "--interval", "0.05"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+            )
+            try:
+                banner = proc.stderr.readline()
+                self.assertIn("Watching kanvas.json", banner)
+                time.sleep(0.1)
+                kanvas.mutate(path, lambda brd: brd["tasks"][0].update(state="todo"))
+                line = proc.stdout.readline()
+                obj = json.loads(line)
+                self.assertEqual(obj, {
+                    "event": "approved",
+                    "id": "DV-01",
+                    "title": "Añadir caché",
+                    "text": "proposed -> todo",
+                })
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+                proc.stdout.close()
+                proc.stderr.close()
+
+
 if __name__ == "__main__":
     unittest.main()
