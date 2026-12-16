@@ -188,6 +188,7 @@ class FormatTests(unittest.TestCase):
         board["tasks"][1]["deps"] = []
         board["tasks"][1]["extra"] = {"nested": [1, 2.5, None, True]}
         board["tasks"][2]["yolo"] = True
+        board["tasks"][2]["estimate"] = 90
         board["tasks"][3]["yolo"] = False
         board["tasks"][3]["notes"] = [
             {"text": "Edited", "edited": "2026-10-21T10:16:00Z", "by": "human", "at": "2026-10-19T08:00:00Z"},
@@ -4084,6 +4085,103 @@ class LayoutTests(unittest.TestCase):
             with self.subTest(board=os.path.basename(path), vertical=vertical):
                 self.assertEqual(m["misordered"], 0)
                 self.assertEqual(m["behind"], 0)
+
+
+class EstimateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "kanvas.json")
+        b = kanvas.new_board("Estimates")
+        b["groups"].append({"id": "DV", "name": "Development"})
+        b["tasks"].append(task("DV-01", "todo", "DV"))
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(kanvas.dumps(b))
+
+    def run_cli(self, *args, stdin=None):
+        return subprocess.run(
+            [sys.executable, os.path.join(ROOT, "kanvas.py"), "-b", self.path, *args],
+            input=stdin, capture_output=True, text=True,
+        )
+
+    def test_parse_duration(self):
+        self.assertEqual(kanvas.parse_duration("90"), 90)
+        self.assertEqual(kanvas.parse_duration(90), 90)
+        self.assertEqual(kanvas.parse_duration(90.0), 90)
+        self.assertEqual(kanvas.parse_duration("90m"), 90)
+        self.assertEqual(kanvas.parse_duration("1.5h"), 90)
+        self.assertEqual(kanvas.parse_duration("2h"), 120)
+        self.assertEqual(kanvas.parse_duration("1h30m"), 90)
+        self.assertEqual(kanvas.parse_duration("1h 30m"), 90)
+        for bad in ("", "0", "0m", "-5", "-5m", "1.5", "abc", 0, -5, 1.5, True, False, None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(kanvas.KanvasError):
+                    kanvas.parse_duration(bad)
+
+    def test_propose_edit_batch_and_show_estimate(self):
+        r = self.run_cli("propose", "DV", "Parser", "--estimate", "1h30m")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        b = kanvas.load_board(self.path)
+        t = kanvas.find_task(b, "DV-02")
+        self.assertEqual(t["estimate"], 90)
+
+        r = self.run_cli("show", "DV-02")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Estimate: 1h 30m", r.stdout)
+
+        r = self.run_cli("edit", "DV-02", "--estimate", "45m")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(kanvas.find_task(kanvas.load_board(self.path), "DV-02")["estimate"], 45)
+
+        r = self.run_cli("edit", "DV-01", "--estimate", "30m")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("approved", r.stderr)
+
+        payload = json.dumps({
+            "tasks": [
+                {"title": "Step A", "group": "DV", "estimate": 60},
+                {"title": "Step B", "group": "DV", "estimate": "1.5h", "deps": ["Step A"]},
+            ]
+        })
+        r = self.run_cli("batch", stdin=payload)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        b = kanvas.load_board(self.path)
+        by_title = {x["title"]: x for x in b["tasks"]}
+        self.assertEqual(by_title["Step A"]["estimate"], 60)
+        self.assertEqual(by_title["Step B"]["estimate"], 90)
+
+    def test_normalization_and_writer_parity(self):
+        raw = json.dumps({
+            "kanvas": 1,
+            "title": "Norm",
+            "groups": [],
+            "tasks": [
+                {"id": "G-01", "title": "Zero", "state": "todo", "estimate": 0},
+                {"id": "G-02", "title": "Neg", "state": "todo", "estimate": -5},
+                {"id": "G-03", "title": "Frac", "state": "todo", "estimate": 1.5},
+                {"id": "G-04", "title": "Str", "state": "todo", "estimate": "90"},
+                {"id": "G-05", "title": "Bool", "state": "todo", "estimate": True},
+                {"id": "G-06", "title": "Int", "state": "todo", "estimate": 90},
+                {"id": "G-07", "title": "FloatInt", "state": "todo", "estimate": 90.0},
+            ],
+        })
+        parsed = kanvas.parse_board(raw)
+        by_id = {t["id"]: t for t in parsed["tasks"]}
+        for tid in ("G-01", "G-02", "G-03", "G-04", "G-05"):
+            self.assertNotIn("estimate", by_id[tid])
+        self.assertEqual(by_id["G-06"]["estimate"], 90)
+        self.assertEqual(by_id["G-07"]["estimate"], 90)
+        self.assertIs(type(by_id["G-07"]["estimate"]), int)
+        js_out = run_html_js(self, "process.stdout.write(serialize(normalize(input)));", raw)
+        self.assertEqual(js_out, kanvas.dumps(parsed))
+
+    def test_board_without_estimates_is_byte_identical(self):
+        sample_path = os.path.join(ROOT, "examples", "sample.json")
+        with open(sample_path, encoding="utf-8") as f:
+            raw = f.read()
+        self.assertEqual(kanvas.dumps(kanvas.parse_board(raw)), raw)
+        js_out = run_html_js(self, "process.stdout.write(serialize(normalize(input)));", raw)
+        self.assertEqual(js_out, raw)
 
 
 if __name__ == "__main__":

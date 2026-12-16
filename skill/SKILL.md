@@ -79,7 +79,7 @@ EOF
 
 `deps` takes task IDs or the titles of earlier tasks in the same batch. A batch is all or nothing. Everything arrives as proposals; ask the human to approve them in the board.
 
-Give each task a `desc` that says what it achieves and what finished means, since the human approves the proposal from it and later reviews the work against it. Groups are areas of work; a group's ID prefix starts every task ID in it (`RS-01`). A new task takes the highest number in its group plus one, so the ID of a rejected or deleted task can come back on the next one: check the title before acting on an old ID.
+Give each task a `desc` that says what it achieves and what finished means, since the human approves the proposal from it and later reviews the work against it. Estimate every task you propose (`"estimate"` in `batch` or `--estimate` in `propose`, e.g. `45m`, `1.5h`, `90`), so cards show how much time is left and when each chain would finish. Groups are areas of work; a group's ID prefix starts every task ID in it (`RS-01`). A new task takes the highest number in its group plus one, so the ID of a rejected or deleted task can come back on the next one: check the title before acting on an old ID.
 
 ## Writing for the human
 
@@ -108,11 +108,11 @@ The human decides from what you write on the board: whether to approve a proposa
 | `attach ID IMAGE [IMAGE ...] [-m TEXT]` | Append a note with images (PNG, JPEG, GIF, WebP), such as screenshots of the result; prints the Markdown to show them in a proposal's description too |
 | `close [--port N]` | When the human asks, close this project’s board without deleting it (`-b PATH` selects another); closing the last board stops the server |
 | `ask ID QUESTION` | Show the human that you wait for their reply in the conversation; the next note ends the wait |
-| `propose GROUP TITLE [DESC] [--deps ID ...]` | New proposal; use `-` as GROUP for none |
+| `propose GROUP TITLE [DESC] [--deps ID ...] [--estimate DURATION]` | New proposal; use `-` as GROUP for none; estimate every task you propose (e.g. `45m`, `1.5h`) |
 | `add-group NAME [--prefix XX]` | New group |
-| `batch` | Many groups and proposals from JSON on stdin |
+| `batch` | Many groups and proposals from JSON on stdin (tasks may include `"estimate"` as minutes or e.g. `"1.5h"`) |
 | `depend ID ON [ON ...]` | ID waits for the others (cycles are rejected) |
-| `edit ID [--title T] [--group G] [--desc D] [-m NOTE]` | Revise a proposal; `-m` answers a request for changes; `--stdin` or `--file` for a long description |
+| `edit ID [--title T] [--group G] [--desc D] [--estimate DURATION] [-m NOTE]` | Revise a proposal; `-m` answers a request for changes; `--stdin` or `--file` for a long description |
 | `withdraw ID [ID ...]` | Delete proposals |
 | `undepend ID ON [ON ...]` | Remove dependencies from a proposal |
 | `check` | Validate the board |

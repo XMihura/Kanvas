@@ -798,6 +798,47 @@ class BrowserSmokeTests(unittest.TestCase):
         self.assertEqual(self.notes("BE-03"), before + [note])
         self.assertEqual([e for e in self.page.logged() if not e.startswith("network: ")], [])
 
+    def test_estimate_chip_overrun_review_and_panel_undo(self):
+        from datetime import datetime, timedelta, timezone
+
+        def set_started(tid, state, est, mins_ago):
+            def op(b):
+                t = kanvas.find_task(b, tid)
+                t["state"] = state
+                t["estimate"] = est
+                if state == "doing":
+                    at = (datetime.now(timezone.utc) - timedelta(minutes=mins_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    t["started"] = {"at": at, "by": "human"}
+                else:
+                    t.pop("started", None)
+            kanvas.mutate(self.path, op)
+
+        set_started("FE-04", "doing", 60, 20)
+        self.load()
+        chip = "document.querySelector('.card[data-id=\"FE-04\"] .card-foot .eta')"
+        self.until("the estimate chip on FE-04", f"!!{chip} && {chip}.textContent.includes('40m') && !{chip}.classList.contains('late')")
+
+        set_started("FE-04", "doing", 10, 10.5)
+        self.until("sub-minute overrun is not late", f"!!{chip} && !{chip}.classList.contains('late')", timeout=5)
+
+        set_started("FE-04", "doing", 10, 13)
+        self.until("overrun past a full minute is late", f"!!{chip} && {chip}.classList.contains('late') && {chip}.textContent.includes('+3m')", timeout=5)
+
+        set_started("FE-04", "review", 10, 13)
+        self.until("chip disappears in review", f"!{chip}", timeout=5)
+
+        self.open_task("BE-03")
+        est_input = "document.querySelector('#panel .est-input')"
+        self.until("the estimate input", f"!!{est_input}")
+        self.page.js(f"(() => {{ const i = {est_input}; i.focus(); i.value = '1h30m'; i.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', bubbles: true }})); }})()")
+        self.wait_for("the estimate in kanvas.json", lambda: kanvas.find_task(kanvas.load_board(self.path), "BE-03").get("estimate") == 90)
+        self.until("the formatted estimate in the panel", f"{est_input}.value === '1h 30m'")
+
+        self.page.js("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }))")
+        self.wait_for("undo removes the estimate", lambda: "estimate" not in kanvas.find_task(kanvas.load_board(self.path), "BE-03"))
+        self.until("empty estimate input after undo", f"{est_input}.value === ''")
+        self.assertEqual(self.page.logged(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

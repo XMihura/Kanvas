@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Time estimates and expected finish time on cards: tasks can carry an optional `"estimate"` in whole minutes, set from the CLI (`propose --estimate 45m`, `edit --estimate 1.5h`, `"estimate"` in `batch`) or in the task panel. Cards show how much time is left and the local finish time along the longest unfinished dependency chain (no breaks); running tasks count down from `started.at` and turn red once a full minute over, proposals show a dimmed chip, `review` and `done` show none, and `show` prints the estimate and remaining time
+
 ## v0.5.0 — 2026-11-09
 - Images in descriptions and notes: paste or drop one into the editor, and it is kept next to the board in `kanvas-files/`, named by a hash of its bytes, with ordinary Markdown pointing to it; click an image to see it at full size. Agents attach screenshots with `attach ID IMAGE ... [-m TEXT]`. `export` puts the images inside the snapshot, and `check` warns about images that are missing or that nothing uses. PNG, JPEG, GIF and WebP up to 10 MB; images from the web stay links
 - Preview images before creating a task, with removable thumbnails and uploads deferred until creation (#56, thanks to @JMAgundezG). New notes and note edits use the same previews and upload only when saved; cancelling before saving leaves no uploads. New-note previews stay with their task when switching tasks, and failed uploads or saves keep the draft for retry (#59)
