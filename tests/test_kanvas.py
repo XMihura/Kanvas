@@ -4496,5 +4496,187 @@ class AdfTests(unittest.TestCase):
         self.assertEqual(kanvas.adf_to_markdown(doc), "**Glance:** x\n\n- a\n  - b")
 
 
+class FakeRun:
+    """Stands in for rex, git and gh in agent_tick: answers by argv prefix and records every call."""
+
+    def __init__(self, **answers):
+        self.calls = []
+        self.answers = {
+            ("rex", "window", "ls"): (0, json.dumps({"windows": []})),
+            ("rex", "window", "new"): (0, json.dumps({"block_ids": ["block:1"]})),
+            ("rex", "run"): (0, json.dumps({"block_ids": ["block:2"]})),
+            ("rex", "block", "call"): (0, json.dumps({"records": [{"state": "idle", "app": "claude-code"}]})),
+        }
+        self.answers.update({tuple(k.split()): v for k, v in answers.items()})
+        self.blocks = 0
+
+    def __call__(self, argv):
+        self.calls.append(list(argv))
+        if argv[:2] == ["rex", "run"]:
+            self.blocks += 1
+            return 0, json.dumps({"block_ids": [f"block:run{self.blocks}"]})
+        if argv[:3] == ["git", "-C", argv[2]] and "worktree" in argv and "add" in argv:
+            os.makedirs(argv[-2], exist_ok=True)
+            return 0, ""
+        for n in range(len(argv), 0, -1):
+            if tuple(argv[:n]) in self.answers:
+                return self.answers[tuple(argv[:n])]
+        return 0, ""
+
+    def called(self, *prefix):
+        return [c for c in self.calls if c[:len(prefix)] == list(prefix)]
+
+
+class AgentFactoryTests(TempBoard):
+    """`kanvas serve --agents` opens a Rex pane with a dev agent for each approved, ready card, and tidies up after."""
+
+    def initial_board(self):
+        return {
+            "kanvas": 1,
+            "title": "Test",
+            "groups": [{"id": "DV", "name": "Development"}],
+            "tasks": [
+                task("DV-01", "done", "DV"),
+                task("DV-02", "todo", "DV", ["DV-01"], desc="Do it.\nRepo: app"),
+                task("DV-03", "todo", "DV", ["DV-02"], desc="Repo: app"),
+                task("DV-04", "proposed", "DV", desc="Repo: app"),
+            ],
+        }
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.dir, "app", ".git"))
+
+    def tick(self, run, cap=3):
+        kanvas.agent_tick(self.path, run, cap)
+
+    def kanvas_notes(self, tid):
+        return [n["text"] for n in self.get(tid).get("notes", []) if n["by"] == "kanvas"]
+
+    def test_opens_a_pane_for_a_ready_card_in_its_own_worktree(self):
+        run = FakeRun()
+        self.tick(run)
+        wt = os.path.join(self.dir, "app--dv-02")
+        self.assertIn(["git", "-C", os.path.join(self.dir, "app"), "worktree", "add", "-b", "kanvas/dv-02", wt,
+                       "origin/main"], run.calls)
+        [new] = run.called("rex", "window", "new", "factory")
+        self.assertEqual(new[new.index("-c") + 1], wt)
+        self.assertEqual(new[new.index("--") + 1], "claude")
+        self.assertTrue(new[-1].startswith("work on DV-02."))
+        self.assertEqual(self.kanvas_notes("DV-02"), [f"Agent pane: block:1 in {wt}"])
+        self.assertEqual(self.get("DV-02")["state"], "todo")
+
+    def test_a_card_waiting_for_its_agent_to_start_is_not_opened_twice(self):
+        run = FakeRun()
+        self.tick(run)
+        self.tick(run)
+        self.assertEqual(len(run.called("rex", "window", "new")) + len(run.called("rex", "run")), 1)
+
+    def test_never_starts_proposals_blocked_cards_or_cards_a_human_started(self):
+        board = self.board()
+        board["tasks"].append(task("DV-05", "doing", "DV", desc="Repo: app", started={"at": "x", "by": "human"}))
+        board["tasks"].append(task("DV-06", "todo", "DV", desc="Repo: app", started={"at": "x", "by": "human"}))
+        board["tasks"].append(task("DV-07", "todo", "DV", desc="Repo: app", yolo_before=True))
+        write_board(self.path, board)
+        run = FakeRun()
+        self.tick(run)
+        for tid in ("DV-03", "DV-04", "DV-05", "DV-06", "DV-07"):
+            self.assertEqual(self.kanvas_notes(tid), [], tid)
+        self.assertEqual(len(self.kanvas_notes("DV-02")), 1)
+
+    def test_the_cap_holds_with_four_cards_ready(self):
+        board = self.board()
+        board["tasks"] += [task(f"DV-1{i}", "todo", "DV", desc="Repo: app") for i in range(3)]
+        write_board(self.path, board)
+        windows = json.dumps({"windows": [{"window_id": "window:f", "label": "factory"}]})
+        run = FakeRun(**{"rex window ls": (0, windows)})
+        self.tick(run, cap=3)
+        self.assertEqual(len(run.called("rex", "run", "-w", "window:f")), 3)
+        self.tick(run, cap=3)
+        self.assertEqual(len(run.called("rex", "run")), 3)
+        opened = [t["id"] for t in self.board()["tasks"] if any(n["text"].startswith("Agent pane:") for n in t.get("notes", []))]
+        self.assertEqual(len(opened), 3)
+
+    def test_a_closed_pane_frees_its_place_under_the_cap(self):
+        board = self.board()
+        board["tasks"].append(task("DV-10", "todo", "DV", desc="Repo: app"))
+        write_board(self.path, board)
+        self.tick(FakeRun(), cap=1)
+        self.tick(FakeRun(**{"rex block call": (1, "")}), cap=1)
+        self.assertEqual(len(self.kanvas_notes("DV-10")), 1)
+
+    def test_a_card_with_no_repo_asks_which_once_then_starts_on_the_answer(self):
+        board = self.board()
+        kanvas.find_task(board, "DV-02")["desc"] = "Repo: ../elsewhere"
+        write_board(self.path, board)
+        run = FakeRun()
+        self.tick(run)
+        self.tick(run)
+        [question] = self.kanvas_notes("DV-02")
+        self.assertTrue(question.startswith("Question: Which repo"))
+        self.assertEqual(run.called("rex"), [])
+        self.run_cli("note", "DV-02", "Repo: app")
+        self.tick(run)
+        self.assertEqual(len(run.called("rex", "window", "new")), 1)
+
+    def done_with_pane(self, run):
+        self.tick(run)
+        board = self.board()
+        kanvas.find_task(board, "DV-02")["state"] = "done"
+        write_board(self.path, board)
+
+    def test_a_done_card_closes_its_idle_pane(self):
+        run = FakeRun()
+        self.done_with_pane(run)
+        self.tick(run)
+        self.assertEqual(run.called("rex", "block", "close"), [["rex", "block", "close", "block:1"]])
+        self.assertEqual(self.kanvas_notes("DV-02")[-1], "Pane closed.")
+        self.tick(run)
+        self.assertEqual(len(run.called("rex", "block", "close")), 1)
+
+    def test_a_done_card_leaves_a_busy_pane_open_and_says_why_once(self):
+        busy = (0, json.dumps({"records": [{"state": "blocked", "kind": "question", "app": "claude-code"}]}))
+        run = FakeRun(**{"rex block call": busy})
+        self.done_with_pane(run)
+        self.tick(run)
+        self.tick(run)
+        self.assertEqual(run.called("rex", "block", "close"), [])
+        self.assertEqual(self.kanvas_notes("DV-02")[1:], ["Pane left open: its agent is blocked (question)."])
+        run.answers[("rex", "block", "call")] = FakeRun().answers[("rex", "block", "call")]
+        self.tick(run)
+        self.assertEqual(len(run.called("rex", "block", "close")), 1)
+
+    def test_a_review_card_keeps_its_pane(self):
+        run = FakeRun()
+        self.tick(run)
+        board = self.board()
+        kanvas.find_task(board, "DV-02")["state"] = "review"
+        write_board(self.path, board)
+        self.tick(run)
+        self.assertEqual(run.called("rex", "block", "close"), [])
+
+    def test_serve_agents_beside_a_running_kanvas_runs_the_agents_for_its_board(self):
+        args = kanvas.build_parser().parse_args(["serve", "--agents", "--no-open", "--board", self.path])
+        with mock.patch.object(kanvas, "find_running", return_value=("http://127.0.0.1:8765/", kanvas.VERSION)), \
+                mock.patch.object(kanvas, "join_running", return_value=("http://127.0.0.1:8765/x/", [])), \
+                mock.patch.object(kanvas.shutil, "which", return_value="/bin/rex"), \
+                mock.patch.object(kanvas, "agent_loop") as loop, contextlib.redirect_stdout(io.StringIO()):
+            kanvas.cmd_serve(args)
+        loop.assert_called_once()
+        paths, cap = loop.call_args.args
+        self.assertEqual((paths(), cap), ([self.path], 3))
+
+    def test_removes_the_worktree_of_a_merged_branch_and_keeps_an_unmerged_one(self):
+        run = FakeRun(**{"git -C": (1, "")})
+        self.done_with_pane(run)
+        self.tick(run)
+        wt = os.path.join(self.dir, "app--dv-02")
+        self.assertEqual(run.called("git", "-C", os.path.join(self.dir, "app"), "worktree", "remove"), [])
+        run.answers[("git", "-C")] = (0, "")
+        self.tick(run)
+        self.assertEqual(run.called("git", "-C", os.path.join(self.dir, "app"), "worktree", "remove"),
+                         [["git", "-C", os.path.join(self.dir, "app"), "worktree", "remove", wt]])
+
+
 if __name__ == "__main__":
     unittest.main()

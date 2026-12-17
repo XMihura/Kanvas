@@ -3079,6 +3079,16 @@ def offer_board():
     return path
 
 
+def agents_wanted(args):
+    if args.agents <= 0:
+        return False
+    if not shutil.which("rex"):
+        print("Agents: off, because the rex command is not on PATH.")
+        return False
+    print(f"Agents: up to {args.agents} at a time, in the Rex window '{FACTORY_WINDOW}'.")
+    return True
+
+
 def cmd_serve(args):
     if args.saved:
         path = None
@@ -3116,6 +3126,13 @@ def cmd_serve(args):
             print(f"That Kanvas is {version} and this command is {VERSION}; to switch, stop it (Ctrl+C in its terminal) and run `kanvas serve` again.")
         if not args.no_open:
             webbrowser.open(board_url)
+        if agents_wanted(args):
+            # The running Kanvas may be an older one or the login service: this process runs the agents for its board.
+            print("Running the agents for this board here (Ctrl+C to stop).")
+            try:
+                agent_loop(lambda: [path], args.agents)
+            except KeyboardInterrupt:
+                print("\nStopped.")
         return
     server = start_server(path, args.host, args.port, remember=state_file() if local else None)
     if args.tailscale:
@@ -3145,6 +3162,9 @@ def cmd_serve(args):
     print("Boards of other projects open here too: run `kanvas serve` in them.")
     if not server.check_host:
         print("Warning: listening beyond localhost; anyone who can reach this port can edit the board.")
+    if agents_wanted(args):
+        threading.Thread(target=agent_loop, args=(lambda: list(server.boards.values()), args.agents),
+                         daemon=True).start()
     if not args.no_open:
         threading.Timer(0.4, webbrowser.open, (board_url,)).start()
     try:
@@ -3153,6 +3173,196 @@ def cmd_serve(args):
         print("\nStopped.")
     finally:
         server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# Agent factory: `serve --agents` opens a Rex pane with a dev agent for each ready card
+# ---------------------------------------------------------------------------
+
+FACTORY = "kanvas"  # signs the factory's notes
+FACTORY_WINDOW = "factory"
+AGENT_POLL = 30  # seconds between ticks, so an approved card gets its pane within a minute
+PANE = "Agent pane:"
+PANE_RE = re.compile(r"^Agent pane: (\S+) in (.+)$")
+REPO_RE = re.compile(r"^Repo:\s*(\S+)\s*$", re.M)
+REPO_QUESTION = (f"{QUESTION} Which repo is this card for? Add a note `Repo: <folder>` naming a repo folder next to "
+                 f"{BOARD_FILE}, and its agent starts.")
+AGENT_PROMPT = ("work on {id}. Load the kanvas skill and run kanvas start for your task first. Read the description "
+                "and every note. You are already in your own worktree, off origin/main: never use another checkout. "
+                "Test-first, verify, push and ready the PR, then kanvas finish with a handover.")
+
+
+def run_command(argv):
+    """Runs `argv` without a shell and returns (exit code, stdout)."""
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return 127, ""
+    return p.returncode, p.stdout
+
+
+def _factory_notes(task):
+    return [n for n in task.get("notes") or [] if n.get("by") == FACTORY]
+
+
+def agent_pane(task):
+    """(block ID, worktree) of the pane the factory opened for `task`, or None."""
+    for n in reversed(_factory_notes(task)):
+        m = PANE_RE.match(n.get("text", ""))
+        if m:
+            return m.group(1), m.group(2)
+    return None
+
+
+def _noted_since_pane(task, prefix):
+    """True if the factory wrote a note starting with `prefix` after the pane note."""
+    seen = False
+    for n in _factory_notes(task):
+        text = n.get("text", "")
+        seen = False if text.startswith(PANE) else seen or text.startswith(prefix)
+    return seen
+
+
+def card_repo(task, folder):
+    """The repo folder a card names on a `Repo: <folder>` line, in its description or a note (the last one wins).
+
+    Only a git folder directly beside the board counts: the name ends up in a spawned process's working directory.
+    """
+    texts = [task.get("desc") or ""] + [n.get("text", "") for n in task.get("notes") or []]
+    names = [m for t in texts for m in REPO_RE.findall(t)]
+    name = names[-1] if names else ""
+    if not name or name in (".", "..") or "/" in name or "\\" in name:
+        return None
+    path = os.path.join(folder, name)
+    return path if os.path.exists(os.path.join(path, ".git")) else None
+
+
+def _pane_status(run, block):
+    """The records the pane's programs report, or None when the pane is gone."""
+    code, out = run(["rex", "block", "call", "-b", block, "program_status"])
+    if code != 0:
+        return None
+    try:
+        return json.loads(out).get("records") or []
+    except (ValueError, AttributeError):
+        return []
+
+
+def _wants_agent(task, tasks):
+    if task["state"] != "todo" or view_state(task, tasks) == "blocked" or yolo_stop(task):
+        return False
+    if started_by(task) == "human" or agent_pane(task):
+        return False
+    # The factory's last word (a question or a failure) stands until someone adds a note.
+    notes = task.get("notes") or []
+    return not (notes and notes[-1].get("by") == FACTORY)
+
+
+def _open_pane(run, tid, worktree):
+    """Opens a pane running the agent for `tid` in the factory window and returns its block ID, or None."""
+    code, out = run(["rex", "window", "ls", "--json"])
+    try:
+        windows = json.loads(out).get("windows", []) if code == 0 else []
+    except (ValueError, AttributeError):
+        windows = []
+    window = next((w["window_id"] for w in windows if w.get("label") == FACTORY_WINDOW), None)
+    tail = ["--focus=false", "--json", "--interactive", "-c", worktree, "--", "claude", AGENT_PROMPT.format(id=tid)]
+    if window:
+        argv = ["rex", "run", "-w", window, "--split", "right", "--label", tid] + tail
+    else:
+        argv = ["rex", "window", "new", FACTORY_WINDOW] + tail
+    code, out = run(argv)
+    try:
+        return json.loads(out)["block_ids"][0] if code == 0 else None
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+def _launch(run, folder, task):
+    """Opens the card's worktree and pane. Returns the note to add."""
+    repo = card_repo(task, folder)
+    if not repo:
+        return REPO_QUESTION
+    tid = task["id"]
+    worktree = os.path.join(folder, f"{os.path.basename(repo)}--{tid.lower()}")
+    if not os.path.isdir(worktree):
+        run(["git", "-C", repo, "fetch", "origin", "main"])  # a stale origin/main still makes a worktree
+        code, _ = run(["git", "-C", repo, "worktree", "add", "-b", f"kanvas/{tid.lower()}", worktree, "origin/main"])
+        if code != 0:
+            return f"Agent not started: could not create the worktree {worktree}."
+    block = _open_pane(run, tid, worktree)
+    return f"{PANE} {block} in {worktree}" if block else "Agent not started: Rex did not open a pane."
+
+
+def _merged(run, task, worktree):
+    if task.get("pr"):
+        code, out = run(["gh", "pr", "view", task["pr"], "--json", "state", "-q", ".state"])
+        return code == 0 and out.strip() == "MERGED"
+    # shortcut: a squash-merged branch without a PR on its card reads as unmerged, so its worktree is kept.
+    run(["git", "-C", worktree, "fetch", "origin", "main"])
+    return run(["git", "-C", worktree, "merge-base", "--is-ancestor", "HEAD", "origin/main"])[0] == 0
+
+
+def _tidy(run, task):
+    """For a done card: closes its pane once it is idle, then removes its worktree once its branch is merged."""
+    block, worktree = agent_pane(task)
+    if not _noted_since_pane(task, "Pane closed"):
+        records = _pane_status(run, block)
+        if records is not None:
+            busy = next((r for r in records if r.get("state") in ("working", "blocked")), None)
+            if busy:
+                if _noted_since_pane(task, "Pane left open"):
+                    return None
+                kind = f" ({busy['kind']})" if busy.get("kind") else ""
+                return f"Pane left open: its agent is {busy['state']}{kind}."
+            run(["rex", "block", "close", block])
+        return "Pane closed."
+    if _noted_since_pane(task, "Worktree removed") or not os.path.isdir(worktree) or not _merged(run, task, worktree):
+        return None
+    repo = worktree.rsplit("--", 1)[0]
+    if run(["git", "-C", repo, "worktree", "remove", worktree])[0] != 0:
+        return None  # uncommitted changes: git keeps the worktree, and so do we
+    return "Worktree removed."
+
+
+def agent_tick(path, run=run_command, cap=3):
+    """One pass of the factory over the board at `path`. `run(argv) -> (code, stdout)` runs rex, git and gh."""
+    board = load_board(path)
+    folder = os.path.dirname(os.path.abspath(path))
+    tasks = task_map(board)
+    live = sum(1 for t in board["tasks"] if t["state"] in ("todo", "doing") and agent_pane(t)
+               and _pane_status(run, agent_pane(t)[0]) is not None)
+    notes = {}
+    for t in board["tasks"]:
+        if t["state"] == "done" and agent_pane(t):
+            note = _tidy(run, t)
+        elif live < cap and _wants_agent(t, tasks):
+            note = _launch(run, folder, t)
+            live += note.startswith(PANE)
+        else:
+            continue
+        if note:
+            notes[t["id"]] = note
+            # A second tidy step (the worktree) waits for the next tick, after the pane note is saved.
+
+    def op(b):
+        for tid, text in notes.items():
+            add_note(find_task(b, tid), text, FACTORY)
+
+    if notes:
+        mutate(path, op)
+    return notes
+
+
+def agent_loop(paths, cap):
+    """Runs the factory over the boards `paths()` returns, every AGENT_POLL seconds, until the process stops."""
+    while True:
+        for path in paths():
+            try:
+                agent_tick(path, run_command, cap)
+            except Exception as e:  # one bad board must not stop the others
+                print(f"Agents: {path}: {e}", file=sys.stderr)
+        time.sleep(AGENT_POLL)
 
 
 # ---------------------------------------------------------------------------
@@ -3467,6 +3677,9 @@ def build_parser():
     p.add_argument("--tailscale", action="store_true", help="also open the boards to your phone and other devices on your Tailscale network")
     p.add_argument("--saved", action="store_true", help="serve only the boards open last time, without a project of its own (for `kanvas service`)")
     p.add_argument("--no-open", action="store_true", help="do not open a browser")
+    p.add_argument("--agents", type=int, nargs="?", const=3, default=0, metavar="N",
+                   help="open a Rex pane with a Claude Code agent for each ready card that names its repo, "
+                        "at most N at a time (default 3)")
     p = add("close", cmd_close, "close this board without deleting its file; the last board stops Kanvas")
     p.add_argument("--port", type=int, default=DEFAULT_PORT,
                    help="look for Kanvas on this port and the next 19 (default: %(default)s)")
