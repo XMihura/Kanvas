@@ -3463,9 +3463,8 @@ def _land(run, folder, task):
         return f"Merged: {url}", {"done": True}
     if pr.get("state") != "OPEN":
         return None
-    if pr.get("reviewDecision") == "APPROVED":
-        if _keyed(task, f"queue:{sha}"):
-            return None
+    approved = pr.get("reviewDecision") == "APPROVED"
+    if approved and not _keyed(task, f"queue:{sha}"):
         run(["gh", "pr", "edit", url, "--add-label", "queue"])
         return f"Approved by a colleague: added the queue label, so the merge queue lands it. [queue:{sha}]", {}
 
@@ -3493,6 +3492,9 @@ def _land(run, folder, task):
             return "Fixer not started: Rex did not open a pane.", {}
         return f"Fixer started for: {'; '.join(t for _, t in events)}, in pane {block}. {keys}", {}
 
+    # An approved PR waits for the merge queue, and a posted one for its reviewer: only fix events need the lander.
+    if approved or any(n.get("text", "").startswith("Posting to") for n in _factory_notes(task)):
+        return None
     answer = _post_answer(task)
     if answer is not None:
         if not str(answer).startswith("Yes"):

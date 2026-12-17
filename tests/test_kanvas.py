@@ -4739,6 +4739,25 @@ class LanderTests(TempBoard):
         self.assertEqual(len(self.kanvas_notes()), 1)
         self.assertIn("queue label", self.kanvas_notes()[0])
 
+    def test_an_approved_pr_the_queue_drops_for_a_conflict_still_gets_a_fixer(self):
+        run = FakeRun(**{"gh pr view": pr_view(reviewDecision="APPROVED", mergeable="CONFLICTING")})
+        self.tick(run)
+        self.tick(run)
+        self.assertEqual(len(run.called("gh", "pr", "edit")), 1)
+        self.assertEqual(len(self.claude_runs(run)), 1)
+        self.assertIsNone(kanvas.open_question(self.get("DV-02")))
+
+    def test_a_posted_pr_is_not_asked_about_again_after_a_fix(self):
+        run = FakeRun(**{"gh pr view": pr_view()})
+        self.tick(run)
+        self.answer("Yes")
+        self.tick(run)
+        self.gone(run)
+        run.answers[("gh", "pr", "view")] = pr_view(headRefOid="sha2")
+        self.tick(run)
+        self.assertIsNone(kanvas.open_question(self.get("DV-02")))
+        self.assertEqual(len(self.claude_runs(run)), 1)
+
     def test_failing_ci_starts_one_headless_fixer_in_the_card_worktree_per_commit(self):
         failing = [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE"}]
         run = FakeRun(**{"gh pr view": pr_view(statusCheckRollup=failing)})
