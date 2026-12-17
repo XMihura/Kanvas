@@ -692,10 +692,15 @@ QUESTION = "Question:"
 def open_question(task):
     """The note in which the agent working on `task` asked the human something in its chat, while it waits.
 
-    The next note, from anyone, ends the wait, and so does the task leaving doing (mirrored in kanvas.html).
+    The next note, from anyone, ends the wait, and so does the task leaving doing, or review for a question the factory
+    asked there (mirrored in kanvas.html).
     """
     notes = task.get("notes") or []
-    last = notes[-1] if task.get("state") == "doing" and notes else None
+    last = notes[-1] if notes else None
+    state = task.get("state")
+    # The factory also asks on Review cards (the PR lander's "Post for review?").
+    if last and not (state == "doing" or (state == "review" and last.get("by") == "kanvas")):
+        last = None
     if last and last.get("by") != "human" and str(last.get("text", "")).startswith(QUESTION):
         return last
     return None
@@ -3248,6 +3253,11 @@ def _pane_status(run, block):
         return []
 
 
+def _busy(records):
+    """The record of a program in the pane that is working or waiting on someone, or None."""
+    return next((r for r in records if r.get("state") in ("working", "blocked")), None)
+
+
 def _wants_agent(task, tasks):
     if task["state"] != "todo" or view_state(task, tasks) == "blocked" or yolo_stop(task):
         return False
@@ -3258,15 +3268,16 @@ def _wants_agent(task, tasks):
     return not (notes and notes[-1].get("by") == FACTORY)
 
 
-def _open_pane(run, tid, worktree):
-    """Opens a pane running the agent for `tid` in the factory window and returns its block ID, or None."""
+def _open_pane(run, tid, worktree, cmd=None):
+    """Opens a pane running `cmd` (the dev agent for `tid` by default) in the factory window; returns its block ID or None."""
     code, out = run(["rex", "window", "ls", "--json"])
     try:
         windows = json.loads(out).get("windows", []) if code == 0 else []
     except (ValueError, AttributeError):
         windows = []
     window = next((w["window_id"] for w in windows if w.get("label") == FACTORY_WINDOW), None)
-    tail = ["--focus=false", "--json", "--interactive", "-c", worktree, "--", "claude", AGENT_PROMPT.format(id=tid)]
+    cmd = cmd or ["claude", AGENT_PROMPT.format(id=tid)]
+    tail = ["--focus=false", "--json", "--interactive", "-c", worktree, "--"] + cmd
     if window:
         argv = ["rex", "run", "-w", window, "--split", "right", "--label", tid] + tail
     else:
@@ -3309,7 +3320,7 @@ def _tidy(run, task):
     if not _noted_since_pane(task, "Pane closed"):
         records = _pane_status(run, block)
         if records is not None:
-            busy = next((r for r in records if r.get("state") in ("working", "blocked")), None)
+            busy = _busy(records)
             if busy:
                 if _noted_since_pane(task, "Pane left open"):
                     return None
@@ -3355,14 +3366,178 @@ def agent_tick(path, run=run_command, cap=3):
 
 
 def agent_loop(paths, cap):
-    """Runs the factory over the boards `paths()` returns, every AGENT_POLL seconds, until the process stops."""
+    """Runs the factory and the PR lander over the boards `paths()` returns, every AGENT_POLL seconds."""
     while True:
         for path in paths():
-            try:
-                agent_tick(path, run_command, cap)
-            except Exception as e:  # one bad board must not stop the others
-                print(f"Agents: {path}: {e}", file=sys.stderr)
+            for tick in (lambda: agent_tick(path, run_command, cap), lambda: lander_tick(path, run_command)):
+                try:
+                    tick()
+                except Exception as e:  # one bad board must not stop the others
+                    print(f"Agents: {path}: {e}", file=sys.stderr)
         time.sleep(AGENT_POLL)
+
+
+# ---------------------------------------------------------------------------
+# PR lander: walks each Review card with a PR from ready to merged, then Done
+# ---------------------------------------------------------------------------
+
+PR_FIELDS = "url,state,isDraft,mergeable,reviewDecision,headRefOid,author,labels,statusCheckRollup,comments,reviews"
+POST_QUESTION = "Post for review?"
+GREPTILE_RE = re.compile(r"Confidence Score:\s*(\d)\s*/\s*5")
+CHECK_FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+CHECK_PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+FIXER_PROMPT = ("Fix PR {pr} for Kanvas card {id} ({title}). What needs fixing: {events}. You are in the card's "
+                "worktree on the PR branch. Load the pr-review-cycle and greptile-review-workflow skills and follow them. "
+                "Push the fix to the PR branch; never force-push main or develop, and never merge. Do not retrigger "
+                "Greptile. Then run `kanvas note {id} --as claude-code-fixer \"...\"` saying what you fixed.\n\n"
+                "The card's handover:\n{handover}")
+POST_PROMPT = ("Post exactly this one line to the Slack channel {channel} with the Slack tools, and nothing else: "
+               "\"{title}: {pr}\". Then run `kanvas note {id} --as claude-code-poster \"Posted to {channel}\"`.")
+
+
+def _checks(pr):
+    """'failed', 'pending' or 'passed' for the PR's CI checks."""
+    pending = False
+    for c in pr.get("statusCheckRollup") or []:
+        result = (c.get("conclusion") or c.get("state") or "").upper()
+        if result in CHECK_FAILED:
+            return "failed"
+        pending = pending or result not in CHECK_PASSED
+    return "pending" if pending else "passed"
+
+
+def _greptile(pr):
+    """(score, ID of Greptile's latest review) or (None, None) before Greptile has scored the PR."""
+    bot = lambda x: "greptile" in ((x.get("author") or {}).get("login") or "")
+    scores = [GREPTILE_RE.search(c.get("body") or "") for c in pr.get("comments") or [] if bot(c)]
+    scores = [int(m.group(1)) for m in scores if m]
+    reviews = [r.get("id") for r in pr.get("reviews") or [] if bot(r)]
+    return (scores[-1], reviews[-1] if reviews else "none") if scores else (None, None)
+
+
+def _colleague_review(pr):
+    """ID of the latest review a person other than the PR's author left, or None."""
+    me = (pr.get("author") or {}).get("login")
+    ids = [r.get("id") for r in pr.get("reviews") or []
+           if r.get("state") in ("COMMENTED", "CHANGES_REQUESTED")
+           and (r.get("author") or {}).get("login") not in (me, None)
+           and not any(b in r["author"]["login"] for b in ("greptile", "[bot]"))]
+    return ids[-1] if ids else None
+
+
+def _keyed(task, key):
+    """True if a factory note carries `[key]`: that PR event was handled already."""
+    return any(f"[{key}]" in n.get("text", "") for n in _factory_notes(task))
+
+
+def _fixer_running(run, task):
+    block = next((m.group(1) for n in reversed(_factory_notes(task))
+                  for m in [re.search(r"in pane ([^\s,.]+)", n.get("text", ""))] if m), None)
+    return block is not None and _pane_status(run, block) is not None
+
+
+def _post_answer(task):
+    """The human's answer to the latest "Post for review?" question, once it has one with no post after it."""
+    notes = task.get("notes") or []
+    asked = max((i for i, n in enumerate(notes) if n.get("by") == FACTORY and n.get("ask")), default=None)
+    if asked is None:
+        return None
+    later = notes[asked + 1:]
+    if any(n.get("by") == FACTORY for n in later):  # the lander already acted on the answer
+        return None
+    answer = next((n["answer"] for n in later if "answer" in n), None)  # "terminal" from Answer in terminal
+    return answer.get(POST_QUESTION) if isinstance(answer, dict) else answer
+
+
+def _land(run, folder, task):
+    """What the lander does for one Review card with a PR. Returns (note, extra note fields) or None."""
+    code, out = run(["gh", "pr", "view", task["pr"], "--json", PR_FIELDS])
+    try:
+        pr = json.loads(out) if code == 0 else None
+    except ValueError:
+        pr = None
+    if not isinstance(pr, dict):
+        return None
+    url, sha = pr.get("url") or task["pr"], pr.get("headRefOid")
+    if pr.get("state") == "MERGED":
+        return f"Merged: {url}", {"done": True}
+    if pr.get("state") != "OPEN":
+        return None
+    if pr.get("reviewDecision") == "APPROVED":
+        if _keyed(task, f"queue:{sha}"):
+            return None
+        run(["gh", "pr", "edit", url, "--add-label", "queue"])
+        return f"Approved by a colleague: added the queue label, so the merge queue lands it. [queue:{sha}]", {}
+
+    pane = agent_pane(task)
+    worktree = pane[1] if pane and os.path.isdir(pane[1]) else None
+    score, greptile_review = _greptile(pr)
+    review = _colleague_review(pr)
+    events = [(f"ci:{sha}", "CI checks are failing") if _checks(pr) == "failed" else None,
+              (f"conflict:{sha}", "the PR has a merge conflict with its base") if pr.get("mergeable") == "CONFLICTING" else None,
+              (f"greptile:{greptile_review}", f"Greptile scored it {score}/5") if score is not None and score < 4 else None,
+              (f"review:{review}", "a colleague left review comments") if review else None]
+    events = [e for e in events if e and not _keyed(task, e[0])]
+    if events:
+        # One agent at a time in a worktree: the fixer waits for the dev agent and for an earlier fixer.
+        if _fixer_running(run, task) or (pane and _busy(_pane_status(run, pane[0]) or [])):
+            return None
+        keys = " ".join(f"[{k}]" for k, _ in events)
+        if not worktree:
+            return None if _keyed(task, "no-worktree") else (
+                "Fixer not started: this card has no worktree from the factory. [no-worktree]", {})
+        prompt = FIXER_PROMPT.format(pr=url, id=task["id"], title=task.get("title", ""), handover=task.get("handover") or "(none)",
+                                     events="; ".join(text for _, text in events))
+        block = _open_pane(run, task["id"], worktree, ["claude", "-p", "--permission-mode", "auto", prompt])
+        if not block:
+            return "Fixer not started: Rex did not open a pane.", {}
+        return f"Fixer started for: {'; '.join(t for _, t in events)}, in pane {block}. {keys}", {}
+
+    answer = _post_answer(task)
+    if answer is not None:
+        if not str(answer).startswith("Yes"):
+            return f"Not posted for review: the answer was {answer}.", {}
+        repo = worktree or card_repo(task, folder) or folder
+        channel = "#mobile" if os.path.isfile(os.path.join(repo, "pubspec.yaml")) else "#eng-code-review"
+        prompt = POST_PROMPT.format(channel=channel, title=task.get("title", ""), pr=url, id=task["id"])
+        block = _open_pane(run, task["id"], repo, ["claude", "-p", "--permission-mode", "auto", prompt])
+        if not block:
+            return "Not posted: Rex did not open a pane.", {}
+        return f"Posting to {channel} through a headless Claude, in pane {block}.", {}
+
+    ready = (not pr.get("isDraft") and pr.get("mergeable") == "MERGEABLE" and _checks(pr) == "passed"
+             and score is not None and score >= 4)
+    if not ready or _keyed(task, f"ready:{sha}"):
+        return None
+    ask = {"questions": [{"question": POST_QUESTION, "header": "Post", "multiSelect": False, "options": [
+        {"label": "Yes", "description": "Post the PR link and card title to the review channel"},
+        {"label": "No", "description": "Do not post; I will handle it"}]}]}
+    return f"{QUESTION} {POST_QUESTION} CI is green and Greptile scored it {score}/5: {url} [ready:{sha}]", {"ask": ask}
+
+
+def lander_tick(path, run=run_command):
+    """One pass of the PR lander over the Review cards with a PR on the board at `path`."""
+    board = load_board(path)
+    folder = os.path.dirname(os.path.abspath(path))
+    results = {}
+    for t in board["tasks"]:
+        if t["state"] == "review" and t.get("pr"):
+            r = _land(run, folder, t)
+            if r:
+                results[t["id"]] = r
+
+    def op(b):
+        for tid, (text, extra) in results.items():
+            t = find_task(b, tid)
+            if extra.get("done") and t["state"] == "review":
+                t["state"] = "done"  # mutate makes the Jira ticket follow
+            add_note(t, text, FACTORY)
+            if extra.get("ask"):
+                t["notes"][-1]["ask"] = extra["ask"]
+
+    if results:
+        mutate(path, op)
+    return results
 
 
 # ---------------------------------------------------------------------------

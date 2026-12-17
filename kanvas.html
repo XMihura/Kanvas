@@ -1181,10 +1181,12 @@ function approveJoining(b, before) {
 }
 
 // The note in which the agent working on `t` asked the human something in its chat, while it waits. The next note,
-// from anyone, ends the wait, and so does the task leaving doing (mirrors open_question in kanvas.py).
+// from anyone, ends the wait, and so does the task leaving doing, or review for a question the factory asked there
+// (mirrors open_question in kanvas.py).
 const QUESTION = "Question:";
 function openQuestion(t) {
-  const last = t.state === "doing" ? t.notes[t.notes.length - 1] : null;
+  const n = t.notes[t.notes.length - 1];
+  const last = t.state === "doing" || (t.state === "review" && n && n.by === "kanvas") ? n : null;
   return last && last.by !== "human" && String(last.text || "").startsWith(QUESTION) ? last : null;
 }
 const questionText = (n) => String(n.text || "").slice(QUESTION.length).trim();

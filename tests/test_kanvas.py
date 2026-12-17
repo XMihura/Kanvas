@@ -1554,11 +1554,12 @@ class QuestionTests(TempBoard):
         board["tasks"] = [task("Q-01", "doing", notes=[q]), task("Q-02", "doing", notes=[q, later]),
                           task("Q-03", "review", notes=[q]), task("Q-04", "doing", notes=[dict(q, by="human")]),
                           task("Q-05", "doing", notes=[dict(q, text="Questions: none")]), task("Q-06", "doing"),
-                          task("Q-07", "doing", notes=[later, q])]
+                          task("Q-07", "doing", notes=[later, q]), task("Q-08", "review", notes=[dict(q, by="kanvas")])]
         out = run_html_js(self, "process.stdout.write(JSON.stringify(normalize(input).tasks.map((t) => !!openQuestion(t))));", json.dumps(board))
         expected = [kanvas.open_question(t) is not None for t in board["tasks"]]
         self.assertEqual(json.loads(out), expected)
-        self.assertEqual(expected, [True, False, False, False, False, False, True])
+        # A factory question (the PR lander's "Post for review?") waits on a Review card too.
+        self.assertEqual(expected, [True, False, False, False, False, False, True, True])
 
 
 class LinkTests(TempBoard):
@@ -4676,6 +4677,217 @@ class AgentFactoryTests(TempBoard):
         self.tick(run)
         self.assertEqual(run.called("git", "-C", os.path.join(self.dir, "app"), "worktree", "remove"),
                          [["git", "-C", os.path.join(self.dir, "app"), "worktree", "remove", wt]])
+
+
+PR = "https://github.com/o/app/pull/7"
+
+
+def pr_view(**over):
+    """`gh pr view --json` output for an open PR that is ready to post, with `over` changed."""
+    d = {"url": PR, "state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE", "reviewDecision": "REVIEW_REQUIRED",
+         "headRefOid": "sha1", "author": {"login": "tom"}, "labels": [],
+         "statusCheckRollup": [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                               {"__typename": "StatusContext", "state": "SUCCESS"}],
+         "comments": [{"id": "IC_1", "author": {"login": "greptile-apps"}, "body": "<h2>Confidence Score: 4/5<a>x</a></h2>"}],
+         "reviews": [{"id": "PRR_g1", "author": {"login": "greptile-apps"}, "state": "COMMENTED", "body": ""}]}
+    d.update(over)
+    return 0, json.dumps(d)
+
+
+class LanderTests(TempBoard):
+    """`serve --agents` walks each Review card with a PR from ready to merged: fixes, the post gate, queue, Done."""
+
+    def initial_board(self):
+        wt = os.path.join(self.dir, "app--dv-02")
+        pane = {"at": "2026-12-17T10:00:00Z", "by": "kanvas", "text": f"Agent pane: block:dev in {wt}"}
+        return {"kanvas": 1, "title": "Test", "groups": [{"id": "DV", "name": "Development"}],
+                "tasks": [task("DV-02", "review", "DV", desc="Repo: app", pr=PR, handover="Branch kanvas/dv-02, tests in t.py",
+                               notes=[pane])]}
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.dir, "app", ".git"))
+        self.wt = os.path.join(self.dir, "app--dv-02")
+        os.makedirs(self.wt)
+
+    def tick(self, run):
+        kanvas.lander_tick(self.path, run)
+
+    def kanvas_notes(self):
+        return [n["text"] for n in self.get("DV-02").get("notes", []) if n["by"] == "kanvas"][1:]
+
+    def claude_runs(self, run):
+        return [c for c in run.called("rex") if "claude" in c]
+
+    def gone(self, run):
+        """The panes the lander opened have exited."""
+        run.answers[("rex", "block", "call")] = (1, "")
+
+    def test_a_merged_pr_marks_the_card_done_with_a_note_linking_it(self):
+        run = FakeRun(**{"gh pr view": pr_view(state="MERGED")})
+        self.tick(run)
+        self.assertEqual(self.get("DV-02")["state"], "done")
+        self.assertEqual(self.kanvas_notes(), [f"Merged: {PR}"])
+        self.assertEqual(self.claude_runs(run), [])
+
+    def test_a_colleague_approval_adds_the_queue_label_once_and_never_merges(self):
+        run = FakeRun(**{"gh pr view": pr_view(reviewDecision="APPROVED")})
+        self.tick(run)
+        self.tick(run)
+        self.assertEqual(run.called("gh", "pr", "edit"), [["gh", "pr", "edit", PR, "--add-label", "queue"]])
+        self.assertEqual(run.called("gh", "pr", "merge"), [])
+        self.assertEqual(len(self.kanvas_notes()), 1)
+        self.assertIn("queue label", self.kanvas_notes()[0])
+
+    def test_failing_ci_starts_one_headless_fixer_in_the_card_worktree_per_commit(self):
+        failing = [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE"}]
+        run = FakeRun(**{"gh pr view": pr_view(statusCheckRollup=failing)})
+        self.tick(run)
+        [fixer] = self.claude_runs(run)
+        self.assertEqual(fixer[fixer.index("-c") + 1], self.wt)
+        cmd = fixer[fixer.index("--") + 1:]
+        self.assertEqual(cmd[:2], ["claude", "-p"])
+        prompt = cmd[-1]
+        for part in ("DV-02", PR, "CI", "Branch kanvas/dv-02, tests in t.py", "pr-review-cycle", "greptile-review-workflow",
+                     "force-push"):
+            self.assertIn(part, prompt)
+        self.assertTrue(self.kanvas_notes()[0].startswith("Fixer started"))
+        self.gone(run)
+        self.tick(run)
+        self.assertEqual(len(self.claude_runs(run)), 1)
+        run.answers[("gh", "pr", "view")] = pr_view(statusCheckRollup=failing, headRefOid="sha2")
+        self.tick(run)
+        self.assertEqual(len(self.claude_runs(run)), 2)
+
+    def test_no_second_fixer_while_one_still_runs(self):
+        failing = [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE"}]
+        run = FakeRun(**{"gh pr view": pr_view(statusCheckRollup=failing)})
+        self.tick(run)
+        run.answers[("gh", "pr", "view")] = pr_view(statusCheckRollup=failing, headRefOid="sha2")
+        self.tick(run)
+        self.assertEqual(len(self.claude_runs(run)), 1)
+
+    def test_a_conflict_starts_a_fixer(self):
+        run = FakeRun(**{"gh pr view": pr_view(mergeable="CONFLICTING")})
+        self.tick(run)
+        [fixer] = self.claude_runs(run)
+        self.assertIn("conflict", fixer[-1])
+
+    def test_a_low_greptile_score_starts_a_fixer_once_per_greptile_review(self):
+        low = [{"id": "IC_1", "author": {"login": "greptile-apps"}, "body": "<h2>Confidence Score: 3/5</h2>"}]
+        run = FakeRun(**{"gh pr view": pr_view(comments=low)})
+        self.tick(run)
+        [fixer] = self.claude_runs(run)
+        self.assertIn("3/5", fixer[-1])
+        self.gone(run)
+        # The fix is pushed, Greptile has not reviewed again: its old score must not start another fixer.
+        run.answers[("gh", "pr", "view")] = pr_view(comments=low, headRefOid="sha2")
+        self.tick(run)
+        self.assertEqual(len(self.claude_runs(run)), 1)
+        again = [{"id": "PRR_g2", "author": {"login": "greptile-apps"}, "state": "COMMENTED", "body": ""}]
+        run.answers[("gh", "pr", "view")] = pr_view(comments=low, headRefOid="sha2", reviews=again)
+        self.tick(run)
+        self.assertEqual(len(self.claude_runs(run)), 2)
+
+    def test_a_colleague_review_starts_a_fixer_and_own_or_bot_reviews_do_not(self):
+        own = [{"id": "PRR_t", "author": {"login": "tom"}, "state": "COMMENTED", "body": "replied"}]
+        run = FakeRun(**{"gh pr view": pr_view(reviews=own, reviewDecision="REVIEW_REQUIRED")})
+        self.tick(run)
+        self.assertEqual(self.claude_runs(run), [])
+        theirs = own + [{"id": "PRR_c", "author": {"login": "colleague"}, "state": "CHANGES_REQUESTED", "body": "rename x"}]
+        run.answers[("gh", "pr", "view")] = pr_view(reviews=theirs, reviewDecision="CHANGES_REQUESTED")
+        self.tick(run)
+        [fixer] = self.claude_runs(run)
+        self.assertIn("review", fixer[-1])
+
+    def test_a_card_without_a_worktree_says_so_once(self):
+        board = self.board()
+        kanvas.find_task(board, "DV-02")["notes"] = []
+        write_board(self.path, board)
+        run = FakeRun(**{"gh pr view": pr_view(mergeable="CONFLICTING")})
+        self.tick(run)
+        self.tick(run)
+        self.assertEqual(self.claude_runs(run), [])
+        notes = [n["text"] for n in self.get("DV-02")["notes"]]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("Fixer not started", notes[0])
+
+    def test_a_ready_pr_asks_post_for_review_once_on_the_card(self):
+        run = FakeRun(**{"gh pr view": pr_view()})
+        self.tick(run)
+        self.tick(run)
+        t = self.get("DV-02")
+        q = kanvas.open_question(t)
+        self.assertIsNotNone(q)
+        self.assertEqual([x["question"] for x in q["ask"]["questions"]], ["Post for review?"])
+        self.assertEqual([o["label"] for o in q["ask"]["questions"][0]["options"]], ["Yes", "No"])
+        self.assertEqual(len(self.kanvas_notes()), 1)
+        self.assertEqual(self.claude_runs(run), [])
+
+    def test_not_ready_while_checks_run_greptile_is_missing_or_the_pr_is_a_draft(self):
+        pending = [{"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": ""}]
+        for view in (pr_view(statusCheckRollup=pending), pr_view(comments=[], reviews=[]), pr_view(isDraft=True)):
+            run = FakeRun(**{"gh pr view": view})
+            self.tick(run)
+            self.assertEqual(self.kanvas_notes(), [])
+            self.assertEqual(self.claude_runs(run), [])
+
+    def answer(self, label):
+        answer = label if label == "terminal" else {"Post for review?": label}
+
+        def op(b):
+            kanvas.find_task(b, "DV-02")["notes"].append(
+                {"at": "2026-12-17T12:00:00Z", "by": "human", "text": f"Answered: {label}", "answer": answer})
+        kanvas.mutate(self.path, op)
+
+    def test_yes_posts_one_line_to_the_web_channel_through_a_headless_claude(self):
+        run = FakeRun(**{"gh pr view": pr_view()})
+        self.tick(run)
+        self.answer("Yes")
+        self.tick(run)
+        self.tick(run)
+        [poster] = self.claude_runs(run)
+        for part in ("#eng-code-review", PR, "Task DV-02", "Slack"):
+            self.assertIn(part, poster[-1])
+        self.assertIn("#eng-code-review", self.kanvas_notes()[-1])
+
+    def test_a_flutter_repo_posts_to_mobile(self):
+        open(os.path.join(self.wt, "pubspec.yaml"), "w").close()
+        run = FakeRun(**{"gh pr view": pr_view()})
+        self.tick(run)
+        self.answer("Yes")
+        self.tick(run)
+        [poster] = self.claude_runs(run)
+        self.assertIn("#mobile", poster[-1])
+
+    def test_no_or_answer_in_terminal_posts_nothing(self):
+        for label in ("No", "terminal"):
+            with self.subTest(label):
+                write_board(self.path, self.initial_board())
+                run = FakeRun(**{"gh pr view": pr_view()})
+                self.tick(run)
+                self.answer(label)
+                self.tick(run)
+                self.tick(run)
+                self.assertEqual(self.claude_runs(run), [])
+                self.assertEqual(self.kanvas_notes()[-1], f"Not posted for review: the answer was {label}.")
+
+    def test_the_fixer_note_names_the_pane_the_lander_watches(self):
+        failing = [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE"}]
+        run = FakeRun(**{"gh pr view": pr_view(statusCheckRollup=failing)})
+        self.tick(run)
+        run.answers[("gh", "pr", "view")] = pr_view(mergeable="CONFLICTING")
+        self.tick(run)
+        self.assertIn(["rex", "block", "call", "-b", "block:1", "program_status"], run.calls)
+
+    def test_cards_without_a_pr_or_outside_review_are_left_alone(self):
+        board = self.board()
+        board["tasks"] += [task("DV-03", "review", "DV"), task("DV-04", "doing", "DV", pr=PR)]
+        kanvas.find_task(board, "DV-02")["state"] = "done"
+        write_board(self.path, board)
+        run = FakeRun(**{"gh pr view": pr_view(state="MERGED")})
+        self.tick(run)
+        self.assertEqual(run.called("gh"), [])
 
 
 if __name__ == "__main__":

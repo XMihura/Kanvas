@@ -873,6 +873,25 @@ class BrowserSmokeTests(unittest.TestCase):
         self.until("the form to go", f"!{self.ASK_FORM}")
         self.assertEqual(self.page.logged(), [])
 
+    def test_the_pr_landers_question_on_a_review_card_is_answered_from_the_board(self):
+        self.cli("start", "FE-04")
+        self.cli("finish", "FE-04", "-m", "Ready")
+
+        def ask(board):
+            t = kanvas.find_task(board, "FE-04")
+            kanvas.add_note(t, "Question: Post for review? CI is green", "kanvas")
+            t["notes"][-1]["ask"] = {"questions": [{"question": "Post for review?", "multiSelect": False,
+                                                    "options": [{"label": "Yes"}, {"label": "No"}]}]}
+        kanvas.mutate(self.path, ask)
+        self.load("#FE-04")
+        self.until("the answer form", f"!!{self.ASK_FORM}")
+        self.page.js(f"{self.option(0, 'Yes')}.click()")
+        self.page.js("[...document.querySelectorAll('#panel .ask-form button')].find((b) => b.textContent.includes('Submit')).click()")
+        self.wait_for("the answer note", lambda: "answer" in self.last_note("FE-04"))
+        self.assertEqual(self.last_note("FE-04")["answer"], {"Post for review?": "Yes"})
+        self.assertEqual(kanvas.find_task(kanvas.load_board(self.path), "FE-04")["state"], "review")
+        self.assertEqual(self.page.logged(), [])
+
     def test_answer_in_terminal_tells_the_agent_to_ask_there(self):
         self.ask_on_fe04()
         self.page.js("[...document.querySelectorAll('#panel button')].find((b) => b.textContent.includes('Answer in terminal')).click()")
