@@ -4698,6 +4698,23 @@ class ManagerSkillTests(unittest.TestCase):
     def test_has_frontmatter(self):
         self.assertTrue(self.text().startswith("---\nname: kanvas-manager\ndescription: "), self.text()[:80])
 
+    def test_marks_and_notes_it_quotes_come_from_kanvas(self):
+        """A status mark such as `(waiting for the human: ...)` or a factory note such as `Agent pane: ...`."""
+        source = ""
+        for name in ("kanvas.py", "kanvas.html"):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                source += f.read()
+        quoted = re.findall(r"`((?:\(|Agent |Sent back)[^`]*)`", self.text())
+        self.assertGreater(len(quoted), 3)
+        for q in quoted:
+            stem = re.split(r"\.\.\.|<", q)[0]
+            with self.subTest(quoted=q):
+                self.assertIn(stem, source)
+
+    def test_branch_it_names_is_the_factorys(self):
+        self.assertIn('f"kanvas/{tid.lower()}"', open(os.path.join(ROOT, "kanvas.py"), encoding="utf-8").read())
+        self.assertIn("kanvas/<id in lower case>", self.text())
+
     def test_every_command_it_names_parses(self):
         import shlex
         cmds = self.commands()
