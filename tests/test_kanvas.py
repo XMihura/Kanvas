@@ -4713,7 +4713,7 @@ class ManagerSkillTests(unittest.TestCase):
 
     def test_branch_it_names_is_the_factorys(self):
         self.assertIn('f"kanvas/{tid.lower()}"', open(os.path.join(ROOT, "kanvas.py"), encoding="utf-8").read())
-        self.assertIn("kanvas/<id in lower case>", self.text())
+        self.assertIn("card KV-08 gets branch `kanvas/kv-08`", self.text())
 
     def test_every_command_it_names_parses(self):
         import shlex
