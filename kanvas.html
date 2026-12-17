@@ -354,6 +354,21 @@ button.yolo-go, button.yolo-go:hover { border: 0; color: var(--yolo-ink); font-w
 .now-hint { display: flex; align-items: center; gap: 8px; font-size: 12.5px; line-height: 1.4; color: var(--muted); }
 .now-hint > span { flex: 1; }
 .now-hint .dismiss { flex: none; }
+.ask-form { display: flex; flex-direction: column; gap: 12px; }
+.ask-q { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.ask-q legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 4px; padding: 0; font-weight: 600; }
+.ask-q legend small { font-weight: 400; color: var(--muted); }
+.ask-chip { padding: 1px 7px; border-radius: 9px; background: color-mix(in srgb, var(--c) 18%, var(--surface)); font-size: 11.5px; font-weight: 600; }
+.ask-opt { display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); cursor: pointer; }
+.ask-opt:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
+.ask-opt:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ask-opt > input { flex: none; margin: 2px 0 0; }
+.ask-opt-main { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.ask-opt-main small { color: var(--muted); }
+.ask-rec { margin-left: 6px; padding: 0 6px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; }
+.ask-other-text { width: 100%; margin-top: 2px; }
+.ask-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.ask-actions button.link { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; }
 button.primary.to { background: var(--c-fill); border-color: var(--c-fill); color: var(--fill-text); }
 button.say { padding: 1px 6px; gap: 5px; font: 600 12px var(--mono); vertical-align: baseline; }
 .say .icon svg { width: 12px; height: 12px; }
@@ -1154,6 +1169,13 @@ function openQuestion(t) {
   return last && last.by !== "human" && String(last.text || "").startsWith(QUESTION) ? last : null;
 }
 const questionText = (n) => String(n.text || "").slice(QUESTION.length).trim();
+// The AskUserQuestion questions an agent asked with `ask --json`, or null when the note has none the form can show.
+function askQuestions(n) {
+  const qs = n && isObj(n.ask) ? n.ask.questions : null;
+  const ok = (q) => isObj(q) && typeof q.question === "string" && Array.isArray(q.options) && q.options.length
+    && q.options.every((o) => isObj(o) && typeof o.label === "string");
+  return Array.isArray(qs) && qs.length && qs.every(ok) ? qs : null;
+}
 
 // Who started the task's current run: an agent, "human" for a start in the board, or null for a run started before
 // Kanvas recorded it (mirrors started_by in kanvas.py).
@@ -2049,7 +2071,7 @@ const ui = { view: prefs[viewPref()], selected: null, search: "", states: new Se
 // Unsaved text in the panel survives re-renders caused by agent changes.
 // descBase is the description as it was when editing began, to notice an agent changing it meanwhile.
 // `back` keeps, per task, the text of saves that failed while another task was open, for when it opens again.
-const drafts = { desc: null, descBase: null, note: new Map(), noteImages: new Map(), noteEdit: null, noteEditImages: null, title: null, boardTitle: null, back: new Map() };
+const drafts = { desc: null, descBase: null, note: new Map(), noteImages: new Map(), noteEdit: null, noteEditImages: null, title: null, boardTitle: null, back: new Map(), answer: null };
 const view = { x: 40, y: 30, k: 1 };
 let fitted = false;
 
@@ -2547,6 +2569,12 @@ const ops = {
     if (note) addNote(t, note, at);
   },
   note: (id, text, at = nowIso()) => (b) => addNote(mustFind(b, id), text, at),
+  // Answers the question note `q`. A replay after the agent moved on fails instead of answering a question nobody waits on.
+  answer: (id, q, answer, text, at = nowIso()) => (b) => {
+    const t = mustFind(b, id), open = openQuestion(t);
+    if (!open || !sameNote(open, q)) throw new Error(`${t.id} no longer waits for that answer`);
+    t.notes.push({ at, by: "human", text, answer });
+  },
   // Notes are found by author, time and text, so an edit still finds its note after agents add more.
   editNote: (id, n, rank, text, edited = nowIso()) => (b) => { const t = mustFind(b, id), i = noteIndex(t, n, rank); t.notes[i] = { ...t.notes[i], text, edited }; },
   removeNote: (id, n, rank) => (b) => { const t = mustFind(b, id); t.notes.splice(noteIndex(t, n, rank), 1); },
@@ -3934,7 +3962,7 @@ function renderPanel() {
   const panel = $("#panel");
   const t = ui.selected && get(ui.selected);
   if (!t) { showPanel(panel, false); return; }
-  if (panel.contains(document.activeElement) && document.activeElement.matches("input:not([type=checkbox]), textarea, select")) {
+  if (panel.contains(document.activeElement) && document.activeElement.matches("input:not([type=checkbox]):not([type=radio]), textarea, select")) {
     ui.panelStale = true;
     return;
   }
@@ -4114,6 +4142,7 @@ function nowCard(t, vs, ro, note) {
     : null;
   const editing = note && !ro && isEditingNote(t, note);
   const waits = unmet(t), q = note && note === openQuestion(t) ? note : null, by = q ? q.by || "the agent" : null;
+  const qs = q && !ro && !editing ? askQuestions(q) : null;
   const cr = note && note === changeRequest(t) ? note : null, author = t.by && t.by !== "human" ? t.by : "the agent";
   const dismiss = () => undoable(ops.note(t.id, "Dismissed the question: no reply is coming in the chat."), "Question dismissed");
   const say = () => h("button", { class: "say", title: "Copy", onclick: () => copy(`work on ${t.id}`) }, `work on ${t.id}`, icon("copy"));
@@ -4148,9 +4177,10 @@ function nowCard(t, vs, ro, note) {
   return h("div", { class: `now s-${q ? "ask" : vs}` },
     h("div", { class: "now-head" }, mark, headline, who, note && !ro && !editing ? noteEditBtn(t, note) : null),
     editing ? noteEditor(t, note)
+      : qs ? askForm(t, q, qs)
       : note ? h("div", { class: "now-body md", html: markdown(q ? questionText(q) : cr ? changesText(cr) : note.text || ""), ondblclick: ro ? null : () => editNote(t, note) })
       : body ? h("div", { class: "now-body md" }, body) : null,
-    q && !editing ? h("div", { class: "now-hint" }, h("span", {}, `Reply in ${by}'s chat. This clears when ${by} carries on.`), gone) : null,
+    q && !editing ? h("div", { class: "now-hint" }, h("span", {}, qs ? `Answer here, or in ${by}'s chat.` : `Reply in ${by}'s chat. This clears when ${by} carries on.`), gone) : null,
     cr && !editing ? h("div", { class: "now-hint" }, h("span", {}, `Waiting for ${author} to revise it. The next note from an agent clears the request.`)) : null,
     mine && !q && !ro && !editing ? h("div", { class: "now-hint" }, h("span", {}, "You started it. An agent you tell to ", say(), " takes it over.")) : null,
     yolo,
@@ -4158,6 +4188,55 @@ function nowCard(t, vs, ro, note) {
       moves.map((m) => h("button", { class: m.primary ? `primary to s-${m.to}` : m.danger ? "danger" : "", title: m.to && !m.primary ? `Moves it to ${LABEL[m.to]}` : null, onclick: m.run }, icon(m.icon), m.label)),
       ya ? h("button", { class: "yolo-btn", onclick: ya.run }, icon(ya.icon), ya.label) : null) : null);
 }
+
+// AskUserQuestion's dialog on the card: one fieldset per question, an Other box each, one Submit. Picks live in
+// drafts.answer, so they survive the re-renders that agents' changes cause. `answer` keeps each label as the agent
+// gave it, "(Recommended)" included, so the agent can match it.
+const OTHER = "\u0000other";
+const RECOMMENDED = /\s*\(Recommended\)$/;
+function askForm(t, q, qs) {
+  const k = JSON.stringify([key(t.id), q.at, q.by]);
+  if (!drafts.answer || drafts.answer.k !== k) drafts.answer = { k, picks: qs.map(() => new Set()), other: qs.map(() => "") };
+  const d = drafts.answer;
+  const value = (i) => {
+    const got = [...d.picks[i]].map((v) => (v === OTHER ? d.other[i].trim() : v));
+    return qs[i].multiSelect ? got : got[0];
+  };
+  const ready = () => qs.every((x, i) => d.picks[i].size && !(d.picks[i].has(OTHER) && !d.other[i].trim()));
+  const submit = h("button", { type: "submit", class: "primary", disabled: !ready() }, icon("check"), "Submit");
+  const send = (answer, text) => {
+    // Focus in the Other box would hold back the re-render that takes the answered form away.
+    submit.focus();
+    submit.disabled = true;
+    commit(ops.answer(t.id, q, answer, text)).then((ok) => { if (ok) drafts.answer = null; else submit.disabled = !ready(); });
+  };
+  const fields = qs.map((x, i) => {
+    const type = x.multiSelect ? "checkbox" : "radio", set = d.picks[i], name = `ask-${k}-${i}`;
+    const choose = (v, on) => { if (!x.multiSelect) set.clear(); if (on) set.add(v); else set.delete(v); submit.disabled = !ready(); };
+    const box = (v, cls) => h("input", { type, name, value: v, class: cls, checked: set.has(v), onchange: (e) => choose(v, e.target.checked) });
+    const pick = box(OTHER, "ask-other-pick");
+    const typed = h("input", { type: "text", class: "ask-other-text", value: d.other[i], placeholder: "Other…", "aria-label": `Other answer to: ${x.question}`,
+      oninput: (e) => { d.other[i] = e.target.value; if (e.target.value.trim() && !pick.checked) { pick.checked = true; choose(OTHER, true); } else submit.disabled = !ready(); } });
+    return h("fieldset", { class: "ask-q" },
+      h("legend", {}, x.header ? h("span", { class: "ask-chip" }, x.header) : null, h("span", { class: "ask-text" }, x.question), x.multiSelect ? h("small", {}, "Choose any") : null),
+      x.options.map((o) => h("label", { class: "ask-opt" }, box(o.label),
+        h("span", { class: "ask-opt-main" }, h("span", { class: "ask-label" }, o.label.replace(RECOMMENDED, ""), RECOMMENDED.test(o.label) ? h("span", { class: "ask-rec" }, "Recommended") : null),
+          o.description ? h("small", {}, o.description) : null))),
+      h("label", { class: "ask-opt ask-other" }, pick, h("span", { class: "ask-opt-main" }, h("span", { class: "ask-label" }, "Other"), typed)));
+  });
+  const onsubmit = (e) => {
+    e.preventDefault();
+    if (!ready()) return;
+    const answer = Object.fromEntries(qs.map((x, i) => [x.question, value(i)]));
+    send(answer, ["Answered:", ...qs.map((x, i) => `- ${x.question} → ${[].concat(value(i)).join(", ")}`)].join("\n"));
+  };
+  return h("form", { class: "ask-form", onsubmit }, fields,
+    h("div", { class: "ask-actions" }, submit,
+      h("button", { type: "button", class: "link", onclick: () => send("terminal", "Answer in the terminal.") }, "Answer in terminal")));
+}
+
+// Puts keyboard focus on the answer form of the open task, when it has one.
+const focusAsk = () => $("#panel .ask-form input")?.focus();
 
 function stateMenu(t) {
   return [{ head: "Move to" }, ...STATES.map((s) => ({
@@ -4912,7 +4991,7 @@ async function goToBoard(b) {
 // Opens a task, or a board when `id` is null, on this board or another one open here.
 async function goTask(name, id = null) {
   if (!name || name === boardHere()) {
-    if (id && get(id)) { select(get(id).id); reveal(get(id).id); }
+    if (id && get(id)) { select(get(id).id); reveal(get(id).id); focusAsk(); }
     else if (id) toast(`${id} is no longer on this board`);
     return;
   }
@@ -5006,7 +5085,7 @@ function fillInbox(node) {
       h("span", { class: `badge s-${state}` }, LABEL[state]),
       h("span", { class: "ib-main" }, h("span", { class: "ib-title" }, h("span", { class: "cid" }, t.id), " ", t.title),
         state === "ask" ? h("span", { class: "ib-q" }, questionText(last)) : null,
-        last ? h("span", { class: "ib-sub" }, agentMark(by), state === "ask" ? `${by} · ${ago(last.at)} · reply in its chat` : `${by} · ${ago(last.at)}`) : null));
+        last ? h("span", { class: "ib-sub" }, agentMark(by), state === "ask" ? `${by} · ${ago(last.at)} · ${askQuestions(last) ? "answer here" : "reply in its chat"}` : `${by} · ${ago(last.at)}`) : null));
   };
   const asks = sections.some((s) => s.items.some((x) => x.state === "ask"));
   node.replaceChildren(...compact(

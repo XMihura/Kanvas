@@ -798,6 +798,85 @@ class BrowserSmokeTests(unittest.TestCase):
         self.assertEqual(self.notes("BE-03"), before + [note])
         self.assertEqual([e for e in self.page.logged() if not e.startswith("network: ")], [])
 
+    QUESTIONS = [
+        {"question": "Which database?", "header": "Database", "multiSelect": False, "options": [
+            {"label": "Postgres (Recommended)", "description": "Relational, runs everywhere"},
+            {"label": "SQLite", "description": "One file next to the app"}]},
+        {"question": "Which extras?", "header": "Extras", "multiSelect": True, "options": [
+            {"label": "Logging"}, {"label": "Metrics"}]},
+    ]
+    ASK_FORM = "document.querySelector('#panel .ask-form')"
+
+    def ask_on_fe04(self):
+        """FE-04 in progress, waiting for an answer to QUESTIONS, open in the panel."""
+        self.cli("start", "FE-04")
+        self.cli("ask", "FE-04", "--json", json.dumps(self.QUESTIONS))
+        self.load("#FE-04")
+        self.until("the answer form", f"!!{self.ASK_FORM}")
+
+    def option(self, question, label):
+        return (f"[...document.querySelectorAll('#panel .ask-form fieldset')][{question}]"
+                f".querySelector('input[value=\"' + {json.dumps(label)} + '\"]')")
+
+    def last_note(self, tid):
+        return kanvas.find_task(kanvas.load_board(self.path), tid)["notes"][-1]
+
+    def test_a_question_with_options_is_answered_from_the_board(self):
+        self.ask_on_fe04()
+        form = self.page.js(f"{self.ASK_FORM}.innerText")
+        for shown in ("Database", "Which database?", "Postgres", "Recommended", "Relational, runs everywhere", "Extras", "Other"):
+            self.assertIn(shown, form)
+        self.assertNotIn("Postgres (Recommended)", form)
+        submit = "[...document.querySelectorAll('#panel .ask-form button')].find((b) => b.textContent.includes('Submit'))"
+        self.assertTrue(self.page.js(f"{submit}.disabled"))
+
+        self.page.js(f"{self.option(0, 'Postgres (Recommended)')}.click()")
+        self.page.js(f"{self.option(1, 'Logging')}.click()")
+        self.page.js(f"[...document.querySelectorAll('#panel .ask-form fieldset')][1].querySelector('input.ask-other-pick').click()")
+        self.page.js("[...document.querySelectorAll('#panel .ask-form fieldset')][1].querySelector('input.ask-other-text').focus()")
+        self.page.send("Input.insertText", text="Tracing")
+        self.until("Submit to be enabled", f"!{submit}.disabled")
+        self.page.js(f"{submit}.click()")
+
+        self.wait_for("the answer note", lambda: "answer" in self.last_note("FE-04"))
+        note = self.last_note("FE-04")
+        self.assertEqual(note["by"], "human")
+        self.assertEqual(note["answer"], {"Which database?": "Postgres (Recommended)", "Which extras?": ["Logging", "Tracing"]})
+        self.assertIn("Postgres (Recommended)", note["text"])
+        self.assertFalse(note["text"].startswith("Question:"))
+        board = kanvas.load_board(self.path)
+        self.assertIsNone(kanvas.open_question(kanvas.find_task(board, "FE-04")))
+        self.assertEqual(read(self.path), kanvas.dumps(board))
+        self.cli("check")
+        self.until("the form to go", f"!{self.ASK_FORM}")
+        self.assertEqual(self.page.logged(), [])
+
+    def test_answer_in_terminal_tells_the_agent_to_ask_there(self):
+        self.ask_on_fe04()
+        self.page.js("[...document.querySelectorAll('#panel button')].find((b) => b.textContent.includes('Answer in terminal')).click()")
+        self.wait_for("the answer note", lambda: "answer" in self.last_note("FE-04"))
+        self.assertEqual(self.last_note("FE-04")["answer"], "terminal")
+        self.assertEqual(self.page.logged(), [])
+
+    def test_picks_survive_live_updates(self):
+        self.ask_on_fe04()
+        self.page.js(f"{self.option(0, 'SQLite')}.click()")
+        self.page.js(f"{self.ASK_FORM}.dataset.old = '1'")
+        self.cli("note", "BE-03", "Something unrelated")
+        self.until("the panel to re-render", f"{self.ASK_FORM} && !{self.ASK_FORM}.dataset.old")
+        self.assertTrue(self.page.js(f"{self.option(0, 'SQLite')}.checked"))
+
+    def test_the_inbox_opens_straight_to_the_answer_form(self):
+        self.cli("start", "FE-04")
+        self.cli("ask", "FE-04", "--json", json.dumps(self.QUESTIONS))
+        self.load()
+        self.until("the inbox to count the question", "!!document.querySelector('#inbox b')")
+        self.page.js("document.querySelector('#inbox').click()")
+        self.until("the inbox row", "!!document.querySelector('.ib-row')")
+        self.assertIn("answer here", self.page.js("document.querySelector('.ib-row').innerText"))
+        self.page.js("document.querySelector('.ib-row').click()")
+        self.until("focus on the first option", f"document.activeElement === {self.option(0, 'Postgres (Recommended)')}")
+
 
 if __name__ == "__main__":
     unittest.main()

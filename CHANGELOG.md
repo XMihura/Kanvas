@@ -2,6 +2,7 @@
 
 ## Unreleased
 - `ask ID --json` takes AskUserQuestion's `questions` array (question, header, options with label and description, multiSelect) and keeps it on the question note as `"ask": {"questions": [...]}`, with the questions and options as readable note text. An answer note may carry `"answer"`: the chosen label per question (a list for multi-select), or `"terminal"` when the human answers in the chat. Any note still ends the wait
+- A question asked with `ask --json` shows on the task's Waiting for your reply card as a form: each question with its header, its options and their descriptions (a **Recommended** badge for a label ending in "(Recommended)"), checkboxes for multi-select, an Other box, and one Submit. Submit writes an answer note with `"answer"` and readable text. **Answer in terminal** writes `"answer": "terminal"`. Picks survive live updates, and the inbox and question toasts open the task with focus on the first option
 
 ## v0.5.0 — 2026-11-09
 - Images in descriptions and notes: paste or drop one into the editor, and it is kept next to the board in `kanvas-files/`, named by a hash of its bytes, with ordinary Markdown pointing to it; click an image to see it at full size. Agents attach screenshots with `attach ID IMAGE ... [-m TEXT]`. `export` puts the images inside the snapshot, and `check` warns about images that are missing or that nothing uses. PNG, JPEG, GIF and WebP up to 10 MB; images from the web stay links
