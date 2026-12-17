@@ -4486,6 +4486,15 @@ class AdfTests(unittest.TestCase):
         self.assertEqual(kanvas.adf_to_markdown(doc), "a\n@Tom\n\n1. one")
         self.assertEqual(kanvas.adf_to_markdown(None), "")
 
+    def test_marks_keep_spaces_outside_and_nested_lists_stay_tight(self):
+        para = lambda *kids: {"type": "paragraph", "content": list(kids)}
+        item = lambda *kids: {"type": "listItem", "content": list(kids)}
+        doc = {"type": "doc", "content": [
+            para({"type": "text", "text": "Glance: ", "marks": [{"type": "strong"}]}, {"type": "text", "text": "x"}),
+            {"type": "bulletList", "content": [item(para({"type": "text", "text": "a"}), {"type": "bulletList", "content": [
+                item(para({"type": "text", "text": "b"}))]})]}]}
+        self.assertEqual(kanvas.adf_to_markdown(doc), "**Glance:** x\n\n- a\n  - b")
+
 
 if __name__ == "__main__":
     unittest.main()

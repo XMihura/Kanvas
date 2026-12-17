@@ -1369,10 +1369,12 @@ def adf_to_markdown(doc):
         for n in nodes or []:
             if n.get("type") == "text":
                 text, marks = n.get("text", ""), {m.get("type") for m in n.get("marks") or []}
+                core = text.strip()
                 for mark, wrap in (("code", "`"), ("em", "*"), ("strong", "**")):
-                    if mark in marks:
-                        text = wrap + text + wrap
-                out += text
+                    if mark in marks and core:
+                        core = wrap + core + wrap
+                # Markdown ignores a mark with a space just inside it, so spaces go outside.
+                out += text[:len(text) - len(text.lstrip())] + core + text[len(text.rstrip()):] if core else text
             elif n.get("type") == "hardBreak":
                 out += "\n"
             else:
@@ -1396,7 +1398,8 @@ def adf_to_markdown(doc):
             items = []
             for i, item in enumerate(kids, 1):
                 mark = f"{i}. " if kind == "orderedList" else "- "
-                items.append(mark + blocks(item.get("content")).replace("\n", "\n" + " " * len(mark)))
+                body = "\n".join(b for b in map(block, item.get("content") or []) if b)  # tight: no blank line before a sublist
+                items.append(mark + body.replace("\n", "\n" + " " * len(mark)))
             return "\n".join(items)
         if any(k.get("type") == "text" for k in kids):
             return inline(kids)
