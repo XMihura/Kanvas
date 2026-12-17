@@ -4907,6 +4907,54 @@ class LanderTests(TempBoard):
         run = FakeRun(**{"gh pr view": pr_view(state="MERGED")})
         self.tick(run)
         self.assertEqual(run.called("gh"), [])
+class ManagerSkillTests(unittest.TestCase):
+    """skill/manager/SKILL.md drives Tom's manager session through the CLI, so every command it names must parse."""
+
+    PATH = os.path.join(ROOT, "skill", "manager", "SKILL.md")
+
+    def text(self):
+        with open(self.PATH, encoding="utf-8") as f:
+            return f.read()
+
+    def commands(self):
+        """Each `kanvas ...` command in the skill's code, cut at a heredoc, pipe or second command."""
+        text = self.text()
+        blocks = re.findall(r"```(?:bash)?\n(.*?)```", text, re.S)
+        lines = [l for b in blocks for l in b.splitlines()] + re.findall(r"`([^`\n]+)`", text)
+        cmds = [re.split(r"<<|\||;|&&", l)[0].strip() for l in lines if l.strip().startswith("kanvas ")]
+        return [c for c in cmds if c]
+
+    def test_has_frontmatter(self):
+        self.assertTrue(self.text().startswith("---\nname: kanvas-manager\ndescription: "), self.text()[:80])
+
+    def test_marks_and_notes_it_quotes_come_from_kanvas(self):
+        """A status mark such as `(waiting for the human: ...)` or a factory note such as `Agent pane: ...`."""
+        source = ""
+        for name in ("kanvas.py", "kanvas.html"):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                source += f.read()
+        quoted = re.findall(r"`((?:\(|Agent |Sent back)[^`]*)`", self.text())
+        self.assertGreater(len(quoted), 3)
+        for q in quoted:
+            stem = re.split(r"\.\.\.|<", q)[0]
+            with self.subTest(quoted=q):
+                self.assertIn(stem, source)
+
+    def test_branch_it_names_is_the_factorys(self):
+        self.assertIn('f"kanvas/{tid.lower()}"', open(os.path.join(ROOT, "kanvas.py"), encoding="utf-8").read())
+        self.assertIn("card KV-08 gets branch `kanvas/kv-08`", self.text())
+
+    def test_every_command_it_names_parses(self):
+        import shlex
+        cmds = self.commands()
+        self.assertGreater(len(cmds), 5)
+        parser = kanvas.build_parser()
+        for cmd in cmds:
+            with self.subTest(cmd=cmd), contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    parser.parse_args(shlex.split(cmd)[1:])
+                except SystemExit:
+                    self.fail(f"{cmd}: {err.getvalue().strip()}")
 
 
 if __name__ == "__main__":
