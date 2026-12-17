@@ -9,6 +9,7 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 | `kanvas.py` | CLI, board model, local server, `init` / `import` / `export`. Python 3.8+, standard library only |
 | `kanvas.html` | The whole browser board in one file: CSS, markup and JavaScript, no build step |
 | `skill/SKILL.md` | Agent skill that `init` installs into projects |
+| `skill/manager/SKILL.md` | `kanvas-manager`, a user-level skill for one manager session that runs the board: Jira ticket to cards, what needs the human, factory status. `init` does not install it; link it into `~/.claude/skills/kanvas-manager/` |
 | `examples/sample.json` | Demo board, also used by the tests |
 | `examples/drone.json` | The board in the README, its screenshots and the skill's examples |
 | `tests/test_kanvas.py` | Test suite (`unittest`) |

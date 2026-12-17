@@ -4678,5 +4678,38 @@ class AgentFactoryTests(TempBoard):
                          [["git", "-C", os.path.join(self.dir, "app"), "worktree", "remove", wt]])
 
 
+class ManagerSkillTests(unittest.TestCase):
+    """skill/manager/SKILL.md drives Tom's manager session through the CLI, so every command it names must parse."""
+
+    PATH = os.path.join(ROOT, "skill", "manager", "SKILL.md")
+
+    def text(self):
+        with open(self.PATH, encoding="utf-8") as f:
+            return f.read()
+
+    def commands(self):
+        """Each `kanvas ...` command in the skill's code, cut at a heredoc, pipe or second command."""
+        text = self.text()
+        blocks = re.findall(r"```(?:bash)?\n(.*?)```", text, re.S)
+        lines = [l for b in blocks for l in b.splitlines()] + re.findall(r"`([^`\n]+)`", text)
+        cmds = [re.split(r"<<|\||;|&&", l)[0].strip() for l in lines if l.strip().startswith("kanvas ")]
+        return [c for c in cmds if c]
+
+    def test_has_frontmatter(self):
+        self.assertTrue(self.text().startswith("---\nname: kanvas-manager\ndescription: "), self.text()[:80])
+
+    def test_every_command_it_names_parses(self):
+        import shlex
+        cmds = self.commands()
+        self.assertGreater(len(cmds), 5)
+        parser = kanvas.build_parser()
+        for cmd in cmds:
+            with self.subTest(cmd=cmd), contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    parser.parse_args(shlex.split(cmd)[1:])
+                except SystemExit:
+                    self.fail(f"{cmd}: {err.getvalue().strip()}")
+
+
 if __name__ == "__main__":
     unittest.main()
