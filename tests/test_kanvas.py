@@ -4448,6 +4448,17 @@ class AgentFactoryTests(TempBoard):
         self.tick(run)
         self.assertEqual(run.called("rex", "block", "close"), [])
 
+    def test_serve_agents_beside_a_running_kanvas_runs_the_agents_for_its_board(self):
+        args = kanvas.build_parser().parse_args(["serve", "--agents", "--no-open", "--board", self.path])
+        with mock.patch.object(kanvas, "find_running", return_value=("http://127.0.0.1:8765/", kanvas.VERSION)), \
+                mock.patch.object(kanvas, "join_running", return_value=("http://127.0.0.1:8765/x/", [])), \
+                mock.patch.object(kanvas.shutil, "which", return_value="/bin/rex"), \
+                mock.patch.object(kanvas, "agent_loop") as loop, contextlib.redirect_stdout(io.StringIO()):
+            kanvas.cmd_serve(args)
+        loop.assert_called_once()
+        paths, cap = loop.call_args.args
+        self.assertEqual((paths(), cap), ([self.path], 3))
+
     def test_removes_the_worktree_of_a_merged_branch_and_keeps_an_unmerged_one(self):
         run = FakeRun(**{"git -C": (1, "")})
         self.done_with_pane(run)

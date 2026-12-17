@@ -2913,6 +2913,16 @@ def offer_board():
     return path
 
 
+def agents_wanted(args):
+    if args.agents <= 0:
+        return False
+    if not shutil.which("rex"):
+        print("Agents: off, because the rex command is not on PATH.")
+        return False
+    print(f"Agents: up to {args.agents} at a time, in the Rex window '{FACTORY_WINDOW}'.")
+    return True
+
+
 def cmd_serve(args):
     if args.saved:
         path = None
@@ -2950,6 +2960,13 @@ def cmd_serve(args):
             print(f"That Kanvas is {version} and this command is {VERSION}; to switch, stop it (Ctrl+C in its terminal) and run `kanvas serve` again.")
         if not args.no_open:
             webbrowser.open(board_url)
+        if agents_wanted(args):
+            # The running Kanvas may be an older one or the login service: this process runs the agents for its board.
+            print("Running the agents for this board here (Ctrl+C to stop).")
+            try:
+                agent_loop(lambda: [path], args.agents)
+            except KeyboardInterrupt:
+                print("\nStopped.")
         return
     server = start_server(path, args.host, args.port, remember=state_file() if local else None)
     if args.tailscale:
@@ -2979,12 +2996,9 @@ def cmd_serve(args):
     print("Boards of other projects open here too: run `kanvas serve` in them.")
     if not server.check_host:
         print("Warning: listening beyond localhost; anyone who can reach this port can edit the board.")
-    if args.agents > 0:
-        if shutil.which("rex"):
-            threading.Thread(target=agent_loop, args=(server, args.agents), daemon=True).start()
-            print(f"Agents: up to {args.agents} at a time, in the Rex window '{FACTORY_WINDOW}'.")
-        else:
-            print("Agents: off, because the rex command is not on PATH.")
+    if agents_wanted(args):
+        threading.Thread(target=agent_loop, args=(lambda: list(server.boards.values()), args.agents),
+                         daemon=True).start()
     if not args.no_open:
         threading.Timer(0.4, webbrowser.open, (board_url,)).start()
     try:
@@ -3174,9 +3188,10 @@ def agent_tick(path, run=run_command, cap=3):
     return notes
 
 
-def agent_loop(server, cap):
+def agent_loop(paths, cap):
+    """Runs the factory over the boards `paths()` returns, every AGENT_POLL seconds, until the process stops."""
     while True:
-        for path in list(server.boards.values()):
+        for path in paths():
             try:
                 agent_tick(path, run_command, cap)
             except Exception as e:  # one bad board must not stop the others
