@@ -46,7 +46,7 @@ def publish(kind, **data):
 
 async def gate_hook(input_data, tool_use_id, context):
     """PreToolUse: runs for every tool call, whatever the permission mode, so nothing skips the Needs-you gates."""
-    why = gates.needs_you(input_data["tool_name"], input_data.get("tool_input") or {})
+    why = gates.needs_you(input_data["tool_name"], input_data.get("tool_input") or {}, os.environ.get("OVERSEER_HUMAN_DM"))
     if not why:
         return {}
     item = {"at": time.strftime("%H:%M:%S"), "tool": input_data["tool_name"],
@@ -55,16 +55,16 @@ async def gate_hook(input_data, tool_use_id, context):
     publish("needs_you", **item)
     return {"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
-        "permissionDecisionReason": f"This is Tom's call ({why}). It is now in his Needs-you queue; carry on with other work."}}
+        "permissionDecisionReason": f"This is the human's call ({why}). It is now in their Needs-you queue; carry on with other work."}}
 
 
 async def ask_tom(tool, inp, context):
     """A permission rule said "ask" and no one sits at a terminal: the ask goes to Needs you instead of hanging.
-    shortcut: denies at once; the build should hold the call until Tom answers in the board."""
+    shortcut: denies at once; the build should hold the call until the human answers in the board."""
     item = {"at": time.strftime("%H:%M:%S"), "tool": tool, "input": inp, "why": "permission ask: " + (context.title or tool)}
     needs_you.append(item)
     publish("needs_you", **item)
-    return PermissionResultDeny(message="Tom must approve this; it is in his Needs-you queue. Carry on with other work.")
+    return PermissionResultDeny(message="The human must approve this; it is in their Needs-you queue. Carry on with other work.")
 
 
 def options(board_dir, budget, settings=None):
@@ -76,7 +76,8 @@ def options(board_dir, budget, settings=None):
         setting_sources=["user", "project", "local"],
         system_prompt={"type": "preset", "preset": "claude_code",
                        "append": "You are the Kanvas factory overseer, running unattended inside `kanvas serve`. "
-                                 "Messages starting 'Board events:' come from the board, not from Tom. "
+                                 "Messages starting 'Board events:' come from the board, not from the human. "
+                                 "Pass -m to every kanvas state change, so your own moves don't wake you. "
                                  "Follow the kanvas-manager skill below.\n\n" + skill},
         hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[gate_hook])]},
         can_use_tool=ask_tom,
@@ -91,30 +92,41 @@ async def run_session(board_path, inbox, budget, settings=None):
         while True:
             text = await inbox.get()
             publish("input", text=text)
-            await client.query(text)
-            async for msg in client.receive_response():
-                if isinstance(msg, SystemMessage) and msg.subtype == "init":
-                    d = msg.data
-                    publish("init", session=d.get("session_id"), model=d.get("model"),
-                            permission_mode=d.get("permissionMode"), api_key_source=d.get("apiKeySource"),
-                            tools=len(d.get("tools") or []), mcp=[s.get("name") for s in d.get("mcp_servers") or []])
-                elif isinstance(msg, AssistantMessage):
-                    for b in msg.content:
-                        if isinstance(b, TextBlock):
-                            publish("text", text=b.text)
-                        elif isinstance(b, ToolUseBlock):
-                            publish("tool", name=b.name, input=b.input)
-                elif isinstance(msg, ResultMessage):
-                    today = time.strftime("%Y-%m-%d")
-                    if spend["day"] != today:
-                        spend.update(day=today, usd=0.0, turns=0)
-                    # total_cost_usd is the session's running total, not this turn's.
-                    turn = (msg.total_cost_usd or 0) - spend.get("session_total", 0)
-                    spend["session_total"] = msg.total_cost_usd or 0
-                    spend["usd"] += turn
-                    spend["turns"] += 1
-                    publish("result", turn_usd=round(turn, 4), session_usd=msg.total_cost_usd, duration_ms=msg.duration_ms,
-                            usage=msg.usage, spend_today=round(spend["usd"], 4))
+            try:
+                await turn(client, text)
+            except Exception as e:  # one failed turn must not end the overseer
+                publish("error", text=f"{type(e).__name__}: {e}")
+
+
+async def turn(client, text):
+    await client.query(text)
+    async for msg in client.receive_response():
+        if isinstance(msg, SystemMessage) and msg.subtype == "init":
+            d = msg.data
+            publish("init", session=d.get("session_id"), model=d.get("model"),
+                    permission_mode=d.get("permissionMode"), api_key_source=d.get("apiKeySource"),
+                    tools=len(d.get("tools") or []), mcp=[s.get("name") for s in d.get("mcp_servers") or []])
+        elif isinstance(msg, AssistantMessage):
+            for b in msg.content:
+                if isinstance(b, TextBlock):
+                    publish("text", text=b.text)
+                elif isinstance(b, ToolUseBlock):
+                    publish("tool", name=b.name, input=b.input)
+        elif isinstance(msg, ResultMessage):
+            today = time.strftime("%Y-%m-%d")
+            if spend["day"] != today:
+                spend.update(day=today, usd=0.0, turns=0)
+            # total_cost_usd is the session's running total, not this turn's.
+            cost = 0.0
+            if msg.total_cost_usd is not None:
+                cost = msg.total_cost_usd - spend.get("session_total", 0)
+                spend["session_total"] = msg.total_cost_usd
+            spend["usd"] += cost
+            spend["turns"] += 1
+            if msg.is_error or msg.subtype != "success":
+                publish("error", text=f"turn ended with {msg.subtype}")
+            publish("result", turn_usd=round(cost, 4), session_usd=msg.total_cost_usd, duration_ms=msg.duration_ms,
+                    usage=msg.usage, spend_today=round(spend["usd"], 4))
 
 
 async def watch_board(board_path, inbox):
@@ -122,16 +134,16 @@ async def watch_board(board_path, inbox):
     def load():
         with open(board_path, encoding="utf-8") as f:
             return json.load(f)
-    old, mtime = load(), os.path.getmtime(board_path)
+    old, mtime = load(), os.stat(board_path).st_mtime_ns
     while True:
         await asyncio.sleep(POLL)
-        m = os.path.getmtime(board_path)
-        if m == mtime:
-            continue
         try:
+            m = os.stat(board_path).st_mtime_ns
+            if m == mtime:
+                continue
             new = load()
         except (OSError, ValueError):
-            continue  # caught mid-write; the next tick reads it
+            continue  # moved away or caught mid-write; the next tick reads it
         mtime, events = m, gates.board_events(old, new, me=ME)
         old = new
         if events:
@@ -150,7 +162,9 @@ f.onsubmit=e=>{e.preventDefault();fetch('chat',{method:'POST',headers:{'Content-
 </script>"""
 
 
-def http_handler(loop, inbox):
+def http_handler(loop, inbox, port):
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -163,7 +177,16 @@ def http_handler(loop, inbox):
             self.end_headers()
             self.wfile.write(body)
 
+        def _host_ok(self):
+            # Rejecting foreign Host headers blocks DNS-rebinding pages, as kanvas.py does.
+            if (self.headers.get("Host") or "") in hosts:
+                return True
+            self._json({"error": "Host not allowed"}, 403)
+            return False
+
         def do_GET(self):
+            if not self._host_ok():
+                return
             if self.path == "/":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -196,10 +219,17 @@ def http_handler(loop, inbox):
 
         def do_POST(self):
             # JSON only, so another site's form cannot post here without a CORS preflight.
+            if not self._host_ok():
+                return
             if self.path != "/chat" or not (self.headers.get("Content-Type") or "").startswith("application/json"):
                 return self._json({"error": "Expected JSON at /chat"}, 400)
-            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-            text = str(body.get("text", "")).strip()
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 <= length <= 64 * 1024:
+                    raise ValueError("bad length")
+                text = str(json.loads(self.rfile.read(length) or b"{}").get("text", "")).strip()
+            except (ValueError, AttributeError):
+                return self._json({"error": "Expected a JSON object with text, at most 64 KB"}, 400)
             if not text:
                 return self._json({"error": "Empty message"}, 400)
             asyncio.run_coroutine_threadsafe(inbox.put(text), loop)
@@ -216,9 +246,11 @@ async def main():
     ap.add_argument("--say", help="send this first message, then keep running")
     args = ap.parse_args()
     board_path = args.board or gates.kanvas.find_board(os.getcwd())
+    if not board_path or not os.path.isfile(board_path):
+        sys.exit("No kanvas.json found here or above; pass --board PATH.")
     inbox = asyncio.Queue()
     loop = asyncio.get_running_loop()
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), http_handler(loop, inbox))
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), http_handler(loop, inbox, args.port))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"Overseer for {board_path} at http://127.0.0.1:{args.port}/", file=sys.stderr, flush=True)
     if args.say:

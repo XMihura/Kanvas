@@ -8,22 +8,27 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import kanvas  # noqa: E402
 
 # Bash commands that stay the human's, whatever the permission rules allow.
+# shortcut: regexes are a best-effort guard against the overseer's own mistakes, not a sandbox; the build should
+# run it with a narrow toolset (KV-12) so these are a second line.
+BOARD = r"\S*kanvas\.json\b"
 GATED_COMMANDS = [
-    (re.compile(r"\bgh\s+pr\s+merge\b"), "merging a PR"),
-    (re.compile(r"\bgit\s+push\b.*(--force|-f\b)"), "a force push"),
-    (re.compile(r"(\bsed\s+-i|\btee\b|\bmv\b|\bcp\b|>).*\bkanvas\.json\b"), "editing the board file by hand"),
+    (re.compile(r"\bgh\b.*\bpr\s+merge\b|/pulls/\d+/merge\b"), "merging a PR"),
+    (re.compile(r"\bgit\b.*\bpush\b.*(\s--force|\s-[a-zA-Z]*f[a-zA-Z]*(\s|$)|\s\+\S)"), "a force push"),
+    (re.compile(rf">\s*{BOARD}|\bsed\s+-i.*{BOARD}|\b(tee|mv)\b[^|;&]*{BOARD}|\bcp\s+\S+\s+{BOARD}"
+                rf"|\b(python3?|perl|ruby|node)\b.*{BOARD}"), "editing the board file by hand"),
 ]
+SLACK_SENDS = ("slack_send_message", "slack_schedule_message")
 
 
-def needs_you(tool, inp):
-    """Why this tool call waits for the human in Needs you, or None when the overseer may make it."""
-    if tool.startswith("mcp__") and ("slack_send_message" in tool or "slack_schedule_message" in tool):
-        # Channel ids start with C or G; a DM to the human starts with D and goes ahead.
-        if not str(inp.get("channel_id", "")).startswith("D"):
-            return "posting in a channel, such as a PR for colleague review"
+def needs_you(tool, inp, human_dm=None):
+    """Why this tool call waits for the human in Needs you, or None when the overseer may make it.
+    `human_dm` is the Slack channel id of the overseer's DM with the human, the one place it may post freely."""
+    if tool.startswith("mcp__") and tool.endswith(SLACK_SENDS):
+        if not human_dm or inp.get("channel_id") != human_dm:
+            return "posting in Slack beyond your DM, such as a PR for colleague review"
     if tool.startswith("mcp__riskhub_prod_"):
         return "reading or changing prod data"
-    if tool in ("Write", "Edit") and os.path.basename(str(inp.get("file_path", ""))) == kanvas.BOARD_FILE:
+    if tool in ("Write", "Edit", "MultiEdit") and os.path.basename(str(inp.get("file_path", ""))) == kanvas.BOARD_FILE:
         return "editing the board file by hand"
     if tool == "Bash":
         cmd = str(inp.get("command", ""))
@@ -35,14 +40,15 @@ def needs_you(tool, inp):
 
 def board_events(old, new, me=None):
     """What changed between two loads of the board, one line per change, for the overseer to react to.
-    A task whose latest note is signed `me` changed by the overseer's own hand, so it does not wake it."""
+    A task that gained a note signed `me` changed by the overseer's own hand, so it does not wake it. The overseer
+    passes -m to every state change, so its own moves always carry a note."""
     before = {t["id"]: t for t in old.get("tasks", [])}
     after = {t["id"]: t for t in new.get("tasks", [])}
     events = []
     for id, t in after.items():
         was = before.get(id)
         notes = t.get("notes") or []
-        if me and notes and notes[-1].get("by") == me:
+        if me and was and len(notes) > len(was.get("notes") or []) and notes[-1].get("by") == me:
             continue
         if was is None:
             events.append(f"{id} added as {t['state']}")

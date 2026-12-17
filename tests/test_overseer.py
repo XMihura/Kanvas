@@ -20,7 +20,7 @@ def task(id, state, notes=()):
 
 class NeedsYouGateTests(unittest.TestCase):
     def gated(self, tool, **inp):
-        return gates.needs_you(tool, inp)
+        return gates.needs_you(tool, inp, human_dm="D0TomDM")
 
     def test_posting_a_pr_for_colleague_review_waits_for_the_human(self):
         self.assertIn("colleague review", self.gated("mcp__claude_ai_Slack__slack_send_message", channel_id="C0EngCode"))
@@ -28,20 +28,32 @@ class NeedsYouGateTests(unittest.TestCase):
     def test_a_direct_message_to_the_human_goes_ahead(self):
         self.assertIsNone(self.gated("mcp__claude_ai_Slack__slack_send_message", channel_id="D0TomDM"))
 
+    def test_a_direct_message_to_anyone_else_waits_for_the_human(self):
+        self.assertIsNotNone(self.gated("mcp__claude_ai_Slack__slack_send_message", channel_id="D0Colleague"))
+        self.assertIsNotNone(gates.needs_you("mcp__claude_ai_Slack__slack_send_message", {"channel_id": "D0TomDM"}))
+
+    def test_a_slack_draft_sends_nothing_and_goes_ahead(self):
+        self.assertIsNone(self.gated("mcp__claude_ai_Slack__slack_send_message_draft", channel_id="C0EngCode"))
+
     def test_prod_data_waits_for_the_human(self):
         self.assertIn("prod", self.gated("mcp__riskhub_prod_mysql__mysql_query", sql="select 1"))
 
     def test_merging_or_force_pushing_waits_for_the_human(self):
-        self.assertIsNotNone(self.gated("Bash", command="gh pr merge 12 --squash"))
-        self.assertIsNotNone(self.gated("Bash", command="git push --force origin main"))
+        for cmd in ("gh pr merge 12 --squash", "gh -R org/repo pr merge 12", "gh api -X PUT repos/o/r/pulls/12/merge",
+                    "git push --force origin main", "git -C ../wt push --force-with-lease origin kv-3",
+                    "git push -f origin kv-3", "git push origin +main"):
+            self.assertIsNotNone(self.gated("Bash", command=cmd), cmd)
 
     def test_editing_the_board_file_by_hand_waits_for_the_human(self):
         self.assertIsNotNone(self.gated("Write", file_path="/x/kanvas.json"))
-        self.assertIsNotNone(self.gated("Bash", command="sed -i '' s/todo/done/ kanvas.json"))
+        for cmd in ("sed -i '' s/todo/done/ kanvas.json", "echo x > kanvas.json", "cp /tmp/b.json kanvas.json",
+                    "python3 -c \"open('kanvas.json','w')\""):
+            self.assertIsNotNone(self.gated("Bash", command=cmd), cmd)
 
     def test_routine_factory_work_goes_ahead(self):
         for cmd in ("kanvas status", "kanvas note KV-1 hi", "gh pr view 3 --json state",
-                    "gh pr edit 3 --add-label queue", "rex window list"):
+                    "gh pr edit 3 --add-label queue", "rex window list", "git push origin fix-f",
+                    "kanvas status > /tmp/o; cat kanvas.json", "cp kanvas.json /tmp/backup.json"):
             self.assertIsNone(self.gated("Bash", command=cmd), cmd)
         self.assertIsNone(self.gated("Read", file_path="/x/kanvas.json"))
 
@@ -65,6 +77,12 @@ class BoardEventTests(unittest.TestCase):
         new = board(task("A-1", "doing", [mine]))
         self.assertEqual(gates.board_events(board(task("A-1", "todo")), new, me="overseer"), [])
         self.assertEqual(gates.board_events(board(task("A-1", "todo")), new), ["A-1 moved todo -> doing"])
+
+    def test_a_move_without_a_note_wakes_it_even_after_its_own_note(self):
+        mine = {"by": "overseer", "text": "Started by the overseer"}
+        old = board(task("A-1", "doing", [mine]))
+        new = board(task("A-1", "todo", [mine]))
+        self.assertEqual(gates.board_events(old, new, me="overseer"), ["A-1 moved doing -> todo"])
 
     def test_an_unchanged_board_wakes_nothing(self):
         b = board(task("A-1", "todo", [{"by": "human", "text": "ok"}]))
