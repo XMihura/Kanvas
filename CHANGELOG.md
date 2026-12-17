@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `overseer/`, a spike prototype for the factory overseer (KV-10), not in the package: `uv run overseer/overseer.py` keeps one Claude Agent SDK session on the board, woken by board changes (not by its own notes), with a chat page and an SSE stream on port 8788. Tool calls that stay the human's (channel posts such as a PR for colleague review, prod data, merging, force pushes, editing `kanvas.json` by hand) and permission asks are refused and listed at `/needs-you`
 - `ask ID --json` takes AskUserQuestion's `questions` array (question, header, options with label and description, multiSelect) and keeps it on the question note as `"ask": {"questions": [...]}`, with the questions and options as readable note text. An answer note may carry `"answer"`: the chosen label per question (a list for multi-select), or `"terminal"` when the human answers in the chat. Any note still ends the wait
 - A question asked with `ask --json` shows on the task's Waiting for your reply card as a form: each question with its header, its options and their descriptions (a **Recommended** badge for a label ending in "(Recommended)"), checkboxes for multi-select, an Other box, and one Submit. Submit writes an answer note with `"answer"` and readable text. **Answer in terminal** writes `"answer": "terminal"`. Picks survive live updates, and the inbox and question toasts open the task with focus on the first option
 
