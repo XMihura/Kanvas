@@ -6,23 +6,31 @@
   waits for a note carrying `answer`, and answers the tool with it. With no task, an answer of "terminal",
   a failed ask or a timeout, it prints nothing, so the normal dialog shows.
 
-Standard library only. Environment: KANVAS_HOOK_STATE (state folder), KANVAS_HOOK_TIMEOUT (seconds, default
+Standard library only, and self-contained, so it runs from a fixed copy such as ~/.claude/hooks/kanvas_hook.py.
+It needs a `kanvas` with `ask --json` (Kanvas fork, KV-01). Environment: KANVAS_HOOK_CLI (the kanvas command,
+default `kanvas`), KANVAS_HOOK_STATE (state folder), KANVAS_HOOK_TIMEOUT (seconds, default
 1800), KANVAS_HOOK_POLL (seconds between board reads, default 1).
 """
 
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-import kanvas  # noqa: E402
-
-KANVAS = os.path.join(ROOT, "kanvas.py")
 COMMAND = re.compile(r"\bkanvas(?:\.py)?\s+(start|finish|pause)\s+([A-Za-z]+-\d+)")
+
+
+def find_board(start):
+    """The nearest kanvas.json in `start` or a parent folder, as `kanvas` finds it."""
+    d = os.path.abspath(start or os.getcwd())
+    while not os.path.isfile(os.path.join(d, "kanvas.json")):
+        if os.path.dirname(d) == d:
+            return None
+        d = os.path.dirname(d)
+    return os.path.join(d, "kanvas.json")
 
 
 def state_file(session_id):
@@ -35,7 +43,7 @@ def on_bash(event):
     for verb, task in COMMAND.findall(event.get("tool_input", {}).get("command", "")):
         if verb == "start":
             # shortcut: the board is the one nearest the session's folder; `kanvas -b PATH start` is not followed.
-            board = kanvas.find_board(event.get("cwd"))
+            board = find_board(event.get("cwd"))
             if board:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w", encoding="utf-8") as f:
@@ -47,7 +55,8 @@ def on_bash(event):
 
 
 def task_notes(board, task):
-    return kanvas.find_task(kanvas.load_board(board), task).get("notes", [])
+    with open(board, encoding="utf-8-sig") as f:
+        return next(t for t in json.load(f)["tasks"] if t["id"].upper() == task).get("notes", [])
 
 
 def board_answer(answer):
@@ -62,7 +71,7 @@ def on_ask(event):
     except (OSError, ValueError):
         return
     questions = event.get("tool_input", {}).get("questions")
-    asked = subprocess.run([sys.executable, KANVAS, "ask", held["task"], "-b", held["board"], "--json", "--stdin",
+    asked = subprocess.run(shlex.split(os.environ.get("KANVAS_HOOK_CLI", "kanvas")) + ["ask", held["task"], "-b", held["board"], "--json", "--stdin",
                             "--as", os.environ.get("KANVAS_AGENT", "claude-code")],
                            input=json.dumps(questions), capture_output=True, text=True)
     if asked.returncode != 0:

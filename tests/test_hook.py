@@ -34,14 +34,19 @@ class HookTests(unittest.TestCase):
         board["tasks"] = [{"id": "T-01", "title": "Work", "state": "doing", "deps": [], "notes": []}]
         with open(self.board, "w", encoding="utf-8", newline="\n") as f:
             f.write(kanvas.dumps(board))
+        # The hook runs as a lone copy, as it is installed, with the fork's CLI standing in for `kanvas`.
+        self.hook = os.path.join(self.dir, "hooks", "kanvas_hook.py")
+        os.makedirs(os.path.dirname(self.hook))
+        shutil.copy(HOOK, self.hook)
         self.env = dict(os.environ, KANVAS_HOOK_STATE=os.path.join(self.dir, "state"),
-                        KANVAS_HOOK_TIMEOUT="5", KANVAS_HOOK_POLL="0.05")
+                        KANVAS_HOOK_TIMEOUT="5", KANVAS_HOOK_POLL="0.05",
+                        KANVAS_HOOK_CLI=f'"{sys.executable}" "{os.path.join(ROOT, "kanvas.py")}"')
         self.env.pop("KANVAS_BOARD", None)
 
     def run_hook(self, event):
         event.setdefault("session_id", "s1")
         event.setdefault("cwd", self.project)
-        return subprocess.run([sys.executable, HOOK], input=json.dumps(event), capture_output=True,
+        return subprocess.run([sys.executable, self.hook], input=json.dumps(event), capture_output=True,
                               text=True, env=self.env, timeout=30)
 
     def bash(self, command):
@@ -125,7 +130,7 @@ class HookTests(unittest.TestCase):
                       {"hook_event_name": "Stop"}):
             out = self.run_hook(event)
             self.assertEqual((out.returncode, out.stdout), (0, ""), out.stderr)
-        out = subprocess.run([sys.executable, HOOK], input="not json", capture_output=True, text=True, env=self.env)
+        out = subprocess.run([sys.executable, self.hook], input="not json", capture_output=True, text=True, env=self.env)
         self.assertEqual((out.returncode, out.stdout), (0, ""))
 
 
