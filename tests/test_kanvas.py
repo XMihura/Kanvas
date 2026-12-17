@@ -192,6 +192,11 @@ class FormatTests(unittest.TestCase):
         board["tasks"][3]["notes"] = [
             {"text": "Edited", "edited": "2026-10-21T10:16:00Z", "by": "human", "at": "2026-10-19T08:00:00Z"},
             {"at": "2026-10-19T09:00:00Z", "by": "codex", "text": "Not edited", "edited": ""},
+            {"ask": {"questions": [{"question": "Which?", "header": "Pick", "multiSelect": False,
+                                    "options": [{"label": "A", "description": "First"}, {"label": "B"}]}]},
+             "at": "2026-10-19T10:00:00Z", "by": "claude", "text": "Question: Which?\n- A: First\n- B"},
+            {"at": "2026-10-19T11:00:00Z", "by": "human", "text": "A", "answer": {"Which?": "A", "Many?": ["x", "y"]}},
+            {"at": "2026-10-19T12:00:00Z", "by": "human", "text": "In the terminal", "answer": "terminal"},
         ]
         board["unknown"] = ["kept"]
         self.assert_writers_agree(json.dumps(board, ensure_ascii=False))
@@ -1435,6 +1440,70 @@ class QuestionTests(TempBoard):
         before = self.raw()
         self.assertIn("The question is empty", self.fails("ask", "DV-02", "Question:"))
         self.assertEqual(self.raw(), before)
+
+    QUESTIONS = [
+        {"question": "Which database?", "header": "Database", "multiSelect": False,
+         "options": [{"label": "SQLite (Recommended)", "description": "One file, no server"},
+                     {"label": "Postgres", "description": "Needs a server"}]},
+        {"question": "Which extras?", "header": "Extras", "multiSelect": True,
+         "options": [{"label": "Cache"}, {"label": "Search", "description": "Full text"}], "future": 1},
+    ]
+
+    def test_ask_json_stores_the_questions_and_a_readable_question_line(self):
+        self.run_cli("start", "DV-02", "--as", "claude")
+        payload = json.dumps({"questions": self.QUESTIONS}).encode()
+        _, out, _ = self.run_cli("ask", "DV-02", "--as", "claude", "--json", "--stdin", stdin=payload)
+        self.assertIn("DV-02 now shows the human that you wait for their reply", out)
+        last = self.get("DV-02")["notes"][-1]
+        self.assertEqual(last["ask"], {"questions": self.QUESTIONS})
+        self.assertEqual(last["text"], "Question: Which database?\n"
+                                       "- SQLite (Recommended): One file, no server\n- Postgres: Needs a server\n\n"
+                                       "Which extras? (choose any)\n- Cache\n- Search: Full text")
+        self.assertIn("(waiting for the human: Which database?)", self.run_cli("status")[1])
+        show = self.run_cli("show", "DV-02")[1]
+        self.assertIn("Waits:  for the human to reply", show)
+        self.assertIn("\n    - Postgres: Needs a server\n", show)
+        self.assertIn("OK:", self.run_cli("check")[1])
+
+    def test_ask_json_takes_a_bare_question_array_as_an_argument(self):
+        self.run_cli("start", "DV-02")
+        self.run_cli("ask", "DV-02", "--json", json.dumps(self.QUESTIONS[:1]))
+        self.assertEqual(self.get("DV-02")["notes"][-1]["ask"], {"questions": self.QUESTIONS[:1]})
+
+    def test_ask_json_refuses_malformed_questions(self):
+        self.run_cli("start", "DV-02")
+        before = self.raw()
+        for bad, message in [
+            ("not json", "--json needs JSON"),
+            ("[]", "at least one question"),
+            ('{"questions": {}}', "at least one question"),
+            ('[{"options": [{"label": "A"}]}]', "question 1 needs a 'question'"),
+            ('[{"question": "Q?"}]', "question 1 needs 'options'"),
+            ('[{"question": "Q?", "options": [{"description": "x"}]}]', "question 1, option 1 needs a 'label'"),
+            ('[{"question": "Q?", "options": [{"label": "A"}], "multiSelect": "yes"}]', "'multiSelect' must be true or false"),
+            ('[{"question": "Q?", "header": 3, "options": [{"label": "A"}]}]', "'header' must be a string"),
+        ]:
+            with self.subTest(bad=bad):
+                self.assertIn(message, self.fails("ask", "DV-02", "--json", bad))
+        self.assertEqual(self.raw(), before)
+
+    def test_an_answer_note_ends_the_wait_and_is_kept(self):
+        self.run_cli("start", "DV-02")
+        self.run_cli("ask", "DV-02", "--json", json.dumps(self.QUESTIONS))
+        board = self.board()
+        t = kanvas.find_task(board, "DV-02")
+        answer = {"Which database?": "Postgres", "Which extras?": ["Cache", "Search"]}
+        for value in (answer, "terminal"):
+            with self.subTest(answer=value):
+                t["notes"].append({"at": "2026-12-17T10:00:00Z", "by": "human", "text": "Answered", "answer": value})
+                write_board(self.path, board)
+                self.assertIsNone(kanvas.open_question(self.get("DV-02")))
+                self.assertEqual(self.get("DV-02")["notes"][-1]["answer"], value)
+                self.assertIn("OK:", self.run_cli("check")[1])
+                self.run_cli("note", "DV-02", "Recorded")
+                self.assertEqual(self.get("DV-02")["notes"][-2]["answer"], value)
+                board = self.board()
+                t = kanvas.find_task(board, "DV-02")
 
     def test_leaving_doing_ends_the_wait(self):
         self.run_cli("start", "DV-02")

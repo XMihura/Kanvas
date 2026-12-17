@@ -59,7 +59,7 @@ Only the human can turn YOLO on or off. A proposal you link into a YOLO chain wi
 
 To stop halfway, run `pause ID -m "Where I left off and why"`.
 
-When you need the human's answer before going on, run `ask ID "the question"`, ask the same question in the conversation, and stop. The board then shows the task waiting for them, with a notification. When they reply, record the answer with `note ID "..."`; the next note ends the wait.
+When you need the human's answer before going on, run `ask ID "the question"`, ask the same question in the conversation, and stop. The board then shows the task waiting for them, with a notification. When they reply, record the answer with `note ID "..."`; the next note ends the wait. A question with options, as AskUserQuestion takes them, goes in whole with `ask ID --json --stdin`, given the `questions` array as JSON; the board keeps the options and shows them as text.
 
 ## Planning
 
@@ -107,7 +107,7 @@ The human decides from what you write on the board: whether to approve a proposa
 | `note ID TEXT` | Append a note |
 | `attach ID IMAGE [IMAGE ...] [-m TEXT]` | Append a note with images (PNG, JPEG, GIF, WebP), such as screenshots of the result; prints the Markdown to show them in a proposal's description too |
 | `close [--port N]` | When the human asks, close this project’s board without deleting it (`-b PATH` selects another); closing the last board stops the server |
-| `ask ID QUESTION` | Show the human that you wait for their reply in the conversation; the next note ends the wait |
+| `ask ID QUESTION [--json]` | Show the human that you wait for their reply in the conversation; the next note ends the wait. `--json` takes AskUserQuestion's `questions` array |
 | `propose GROUP TITLE [DESC] [--deps ID ...]` | New proposal; use `-` as GROUP for none |
 | `add-group NAME [--prefix XX]` | New group |
 | `batch` | Many groups and proposals from JSON on stdin |

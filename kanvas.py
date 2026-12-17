@@ -1339,9 +1339,50 @@ def cmd_attach(args):
         print(f"This note answers the human's request for changes on {t['id']}.")
 
 
+def parse_questions(text):
+    """The AskUserQuestion `questions` array, given bare or as {"questions": [...]}, checked and kept as given."""
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise KanvasError(f"--json needs JSON: {e}")
+    questions = data.get("questions") if isinstance(data, dict) else data
+    if not isinstance(questions, list) or not questions:
+        raise KanvasError('--json needs at least one question: [{"question": ..., "options": [{"label": ...}]}]')
+    for i, q in enumerate(questions, 1):
+        where = f"question {i}"
+        if not isinstance(q, dict) or not isinstance(q.get("question"), str) or not q["question"].strip():
+            raise KanvasError(f"{where} needs a 'question'")
+        if not isinstance(q.get("header", ""), str):
+            raise KanvasError(f"{where}: 'header' must be a string")
+        if not isinstance(q.get("multiSelect", False), bool):
+            raise KanvasError(f"{where}: 'multiSelect' must be true or false")
+        if not isinstance(q.get("options"), list) or not q["options"]:
+            raise KanvasError(f"{where} needs 'options'")
+        for j, o in enumerate(q["options"], 1):
+            if not isinstance(o, dict) or not isinstance(o.get("label"), str) or not o["label"].strip():
+                raise KanvasError(f"{where}, option {j} needs a 'label'")
+            if not isinstance(o.get("description", ""), str):
+                raise KanvasError(f"{where}, option {j}: 'description' must be a string")
+    return questions
+
+
+def questions_text(questions):
+    """The questions as readable note text, for `show`, the browser and boards that know nothing of options."""
+    blocks = []
+    for q in questions:
+        lines = [q["question"].strip() + (" (choose any)" if q.get("multiSelect") else "")]
+        lines += [f"- {o['label']}" + (f": {o['description']}" if o.get("description") else "") for o in q["options"]]
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
 def cmd_ask(args):
     path = board_path(args)
     text = read_input(args.text, args.stdin, args.file, "question")
+    ask = None
+    if args.json:
+        questions = parse_questions(text)
+        ask, text = {"questions": questions}, questions_text(questions)
     if text.startswith(QUESTION):
         text = text[len(QUESTION):].strip()
     if not text:
@@ -1353,6 +1394,8 @@ def cmd_ask(args):
             raise KanvasError(f"{t['id']} is {view_state(t, task_map(board))}; ask on a task you are working on, "
                               "or only in the conversation")
         add_note(t, f"{QUESTION} {text}", actor(args))
+        if ask:
+            t["notes"][-1]["ask"] = ask
         return t
 
     t = mutate(path, op)
@@ -3148,6 +3191,9 @@ def build_parser():
                             "the next note ends the wait")
     p.add_argument("id")
     p.add_argument("text", nargs="?", help="the question, as you ask it in the conversation")
+    p.add_argument("--json", action="store_true",
+                   help="the question is AskUserQuestion's questions array (or {\"questions\": [...]}) as JSON; "
+                        "the board keeps the options")
     text_sources(p, "question")
     p = add("propose", cmd_propose, "propose a new task (a human approves it)")
     p.add_argument("group", help="group name or prefix, or - for none")
