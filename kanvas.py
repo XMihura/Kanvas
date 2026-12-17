@@ -1308,7 +1308,8 @@ def acli(*args):
     except (OSError, subprocess.TimeoutExpired) as e:
         raise KanvasError(f"acli {args[0]} failed: {e}")
     out = (proc.stdout + proc.stderr).decode("utf-8", "replace").strip()
-    if proc.returncode != 0:
+    # acli exits 0 when Jira refuses a step, and marks it with a ✗ line.
+    if proc.returncode != 0 or any(line.startswith("\u2717") for line in out.splitlines()):
         raise KanvasError(f"acli {args[0]} failed: {out[-500:] or 'exit code %d' % proc.returncode}")
     return out
 
@@ -1349,9 +1350,9 @@ def sync_jira(path, moves, quiet=False):
         if problems:
             failed.append((tid, f"Jira {key} did not follow the move to {state}:\n" + "\n".join(f"- {p}" for p in problems)))
         elif not quiet:
-            print(f"Jira {key} followed {tid} to {state}")
+            print(f"Jira {key} followed {tid} to {state}", flush=True)
     for _, text in failed if not quiet else ():
-        print(text, file=sys.stderr)
+        print(text, file=sys.stderr, flush=True)
     if failed:
         def op(board):
             tasks = task_map(board)

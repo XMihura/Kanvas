@@ -4306,7 +4306,8 @@ if cmd == "transition":
     status = args[args.index("--status") + 1]
     if status in os.environ.get("FAKE_ACLI_STATUSES", "Development,Review,Ready for QA").split(","):
         print(f"✓ Work item {{key}} successfully transitioned to {{status}}"); sys.exit(0)
-    print(f"✗ Error: {{key}}: no transition to status '{{status}}'"); sys.exit(1)
+    # Like the real acli, a refused transition still exits 0.
+    print(f"✗ Failure: {{key}} can't be transitioned: No allowed transitions found for given status"); sys.exit(0)
 print(f"✓ {{cmd}} {{key}} done")
 """
 
@@ -4400,7 +4401,7 @@ class JiraSyncTests(JiraBase):
         note = t["notes"][-1]
         self.assertEqual(note["by"], "kanvas")
         self.assertIn("Jira MB-7 did not follow the move to doing", note["text"])
-        self.assertIn("no transition to status 'Development'", note["text"])
+        self.assertIn("Development: acli transition failed: ✗ Failure: MB-7 can't be transitioned", note["text"])
         self.assertIn("Jira MB-7 did not follow", err)
 
     def test_review_without_a_pr_says_so_on_the_card(self):
