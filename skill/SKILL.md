@@ -104,6 +104,7 @@ The human decides from what you write on the board: whether to approve a proposa
 | `start ID [-m NOTE]` | todo -> doing |
 | `finish ID -m SUMMARY [--handover TEXT]` | doing -> review, or done for tasks a YOLO task depends on (the summary is required; a task with a PR also needs `--handover` or `--handover-file PATH`: PR, branch, worktree, decisions, how you verified it, risks, what to check) |
 | `link ID [--pr URL] [--jira KEY]` | Link a task to its pull request and Jira ticket; `link --jira-site URL` sets the board's Jira site once |
+| `jira import KEY [--group G]` | Propose a card from a Jira ticket through `acli`. Moves of a linked card then drive the ticket: Doing assigns it to you and moves it to Development, Review moves it to Review and comments the PR, Done moves it to Ready for Test (or Ready for QA). A step that fails lands as a card note |
 | `pause ID [-m NOTE]` | doing -> todo |
 | `note ID TEXT` | Append a note |
 | `attach ID IMAGE [IMAGE ...] [-m TEXT]` | Append a note with images (PNG, JPEG, GIF, WebP), such as screenshots of the result; prints the Markdown to show them in a proposal's description too |

@@ -350,8 +350,10 @@ def mutate(path, fn):
     """
     with locked(path):
         board = load_board(path)
+        was = task_states(board)
         result = fn(board)
         write_text_atomic(path, dumps(board))
+    sync_jira(path, jira_moves(was, board))
     return result
 
 
@@ -1280,6 +1282,159 @@ def cmd_finish(args):
         print(f"Finished {t['id']} (doing -> review). YOLO is set on it, so a human reviews it; its YOLO chain is complete.")
     else:
         print(f"Finished {t['id']} (doing -> review). A human will review it.")
+
+
+# Jira: card moves drive the linked ticket, one way only. A Jira edit never changes the card.
+
+# Statuses to try, in order, when a card moves into a state. Boards name them differently: MB has "Ready for QA".
+JIRA_STATUS = {"doing": ("Development",), "review": ("Review",), "done": ("Ready for Test", "Ready for QA")}
+
+
+def task_states(board):
+    return {t.get("id"): t.get("state") for t in board.get("tasks", [])}
+
+
+def jira_moves(was, board):
+    """(task ID, Jira key, new state, PR) for linked tasks that moved into doing, review or done."""
+    return [(t["id"], t["jira"], t["state"], t.get("pr")) for t in board.get("tasks", [])
+            if t.get("jira") and t.get("state") in JIRA_STATUS and was.get(t.get("id")) != t["state"]]
+
+
+def acli(*args):
+    """Run `acli jira workitem ARGS`; returns its output, raises KanvasError when it fails."""
+    cmd = [os.environ.get("KANVAS_ACLI") or "acli", "jira", "workitem", *args]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise KanvasError(f"acli {args[0]} failed: {e}")
+    out = (proc.stdout + proc.stderr).decode("utf-8", "replace").strip()
+    if proc.returncode != 0:
+        raise KanvasError(f"acli {args[0]} failed: {out[-500:] or 'exit code %d' % proc.returncode}")
+    return out
+
+
+def jira_step(key, state, pr):
+    """Make the ticket follow one card move. Returns what went wrong, empty when Jira followed."""
+    problems = []
+    if state == "doing":
+        try:
+            acli("assign", "--key", key, "--assignee", "@me", "--yes")
+        except KanvasError as e:
+            problems.append(str(e))
+    tried = []
+    for status in JIRA_STATUS[state]:
+        try:
+            acli("transition", "--key", key, "--status", status, "--yes")
+            break
+        except KanvasError as e:
+            tried.append(f"{status}: {e}")
+    else:
+        problems.append("no transition to " + " or ".join(JIRA_STATUS[state]) + " worked:\n" + "\n".join(tried))
+    if state == "review":
+        if not pr:
+            problems.append("no PR on the card to add to the ticket")
+        else:
+            try:
+                acli("comment", "create", "--key", key, "--body", f"PR: {pr}")
+            except KanvasError as e:
+                problems.append(str(e))
+    return problems
+
+
+def sync_jira(path, moves, quiet=False):
+    """Run the Jira steps for `moves`; failures land as a note on the card and on stderr, never silently."""
+    failed = []
+    for tid, key, state, pr in moves:
+        problems = jira_step(key, state, pr)
+        if problems:
+            failed.append((tid, f"Jira {key} did not follow the move to {state}:\n" + "\n".join(f"- {p}" for p in problems)))
+        elif not quiet:
+            print(f"Jira {key} followed {tid} to {state}")
+    for _, text in failed if not quiet else ():
+        print(text, file=sys.stderr)
+    if failed:
+        def op(board):
+            tasks = task_map(board)
+            for tid, text in failed:
+                if tid.upper() in tasks:
+                    add_note(tasks[tid.upper()], text, "kanvas")
+        mutate(path, op)
+
+
+def adf_to_markdown(doc):
+    """Jira's document format (ADF) as Markdown. Unknown nodes keep their text."""
+    def inline(nodes):
+        out = ""
+        for n in nodes or []:
+            if n.get("type") == "text":
+                text, marks = n.get("text", ""), {m.get("type") for m in n.get("marks") or []}
+                for mark, wrap in (("code", "`"), ("em", "*"), ("strong", "**")):
+                    if mark in marks:
+                        text = wrap + text + wrap
+                out += text
+            elif n.get("type") == "hardBreak":
+                out += "\n"
+            else:
+                attrs = n.get("attrs") or {}
+                out += attrs.get("text") or attrs.get("url") or inline(n.get("content"))
+        return out
+
+    def block(n):
+        kind, kids = n.get("type"), n.get("content") or []
+        if kind == "paragraph":
+            return inline(kids)
+        if kind == "heading":
+            return "#" * int((n.get("attrs") or {}).get("level") or 2) + " " + inline(kids)
+        if kind == "rule":
+            return "---"
+        if kind == "codeBlock":
+            return "```\n" + inline(kids) + "\n```"
+        if kind == "blockquote":
+            return "\n".join(("> " + line).rstrip() for line in blocks(kids).split("\n"))
+        if kind in ("bulletList", "orderedList"):
+            items = []
+            for i, item in enumerate(kids, 1):
+                mark = f"{i}. " if kind == "orderedList" else "- "
+                items.append(mark + blocks(item.get("content")).replace("\n", "\n" + " " * len(mark)))
+            return "\n".join(items)
+        if any(k.get("type") == "text" for k in kids):
+            return inline(kids)
+        return blocks(kids) if kids else inline([n])
+
+    def blocks(nodes):
+        return "\n\n".join(b for b in map(block, nodes or []) if b)
+
+    return blocks((doc or {}).get("content"))
+
+
+def cmd_jira(args):
+    path = board_path(args)
+    key = args.key.strip().upper()
+    if not JIRA_KEY_RE.match(key):
+        raise KanvasError("jira import needs a Jira key such as PE-1234")
+    board = load_board(path)
+    for t in board["tasks"]:
+        if str(t.get("jira", "")).upper() == key:
+            raise KanvasError(f"{t['id']} already tracks {key}")
+    try:
+        fields = json.loads(acli("view", key, "--json")).get("fields") or {}
+    except ValueError:
+        raise KanvasError(f"acli view {key} did not return JSON")
+    title = (fields.get("summary") or key).strip()
+    desc = adf_to_markdown(fields.get("description")) if isinstance(fields.get("description"), dict) \
+        else str(fields.get("description") or "")
+
+    def op(board):
+        for t in board["tasks"]:
+            if str(t.get("jira", "")).upper() == key:
+                raise KanvasError(f"{t['id']} already tracks {key}")
+        group = None if args.group in (None, "-") else find_group(board, args.group)
+        t = add_task(board, title, group, desc, by=actor(args))
+        t["jira"] = key
+        return t
+
+    t = mutate(path, op)
+    print(f"Proposed {t['id']} from {key}: {t['title']}")
 
 
 def cmd_link(args):
@@ -2743,6 +2898,10 @@ class BoardHandler(BaseHTTPRequestHandler):
                 current_tag = etag_of(current)
                 if expected != current_tag:
                     return self._send(409, current, headers={"ETag": current_tag})
+                try:
+                    was = task_states(parse_board(current.decode("utf-8")))
+                except (KanvasError, UnicodeDecodeError):
+                    was = {}
                 if data != current:
                     write_text_atomic(path, data.decode("utf-8"))
                     if not self.server.quiet:
@@ -2751,6 +2910,9 @@ class BoardHandler(BaseHTTPRequestHandler):
             # The reason names the board's folder or its lock file.
             return self._error(503, str(e) if self._from_this_computer() else "The computer running Kanvas could not save the board")
         self._send(200, data, headers={"ETag": etag_of(data)})
+        moves = jira_moves(was, board)
+        if moves:  # acli is slow: after the answer, outside the lock
+            threading.Thread(target=sync_jira, args=(path, moves, self.server.quiet), daemon=True).start()
 
 
 def start_server(path, host="127.0.0.1", port=DEFAULT_PORT, quiet=False, remember=None):
@@ -3287,6 +3449,11 @@ def build_parser():
     p = add("undepend", cmd_undepend, "remove dependencies from a proposal: undepend DV-03 DV-01")
     p.add_argument("id")
     p.add_argument("on", nargs="+", metavar="ON")
+
+    p = add("jira", cmd_jira, "propose a card from a Jira ticket (needs acli); moves of linked cards then drive the ticket")
+    p.add_argument("action", choices=["import"])
+    p.add_argument("key", help="Jira key such as PE-1234")
+    p.add_argument("--group", help="group name or prefix, or - for none (default: none)")
 
     p = add("serve", cmd_serve, "open the interactive board in your browser")
     p.add_argument("--port", type=int, default=DEFAULT_PORT,

@@ -30,6 +30,8 @@ os.environ.pop("KANVAS_BOARD", None)
 # Nor the boards a real Kanvas remembers between runs.
 STATE_DIR = tempfile.mkdtemp(prefix="kanvas-state-")
 os.environ["KANVAS_STATE_DIR"] = STATE_DIR
+# Nor a real Jira: card moves on Jira-linked tasks run this instead of acli.
+os.environ["KANVAS_ACLI"] = os.path.join(STATE_DIR, "no-acli")
 atexit.register(shutil.rmtree, STATE_DIR, True)
 
 SCRIPT = os.path.join(ROOT, "kanvas.py")
@@ -4287,6 +4289,201 @@ class LayoutTests(unittest.TestCase):
             with self.subTest(board=os.path.basename(path), vertical=vertical):
                 self.assertEqual(m["misordered"], 0)
                 self.assertEqual(m["behind"], 0)
+
+
+FAKE_ACLI = """#!{python}
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_ACLI_LOG"], "a", encoding="utf-8") as f:
+    f.write(json.dumps(args) + "\\n")
+if os.environ.get("FAKE_ACLI_DOWN"):
+    print("unauthorized: run acli jira auth login"); sys.exit(1)
+cmd = args[2]
+if cmd == "view":
+    print(json.dumps(json.loads(os.environ["FAKE_ACLI_VIEW"]))); sys.exit(0)
+key = args[args.index("--key") + 1]
+if cmd == "transition":
+    status = args[args.index("--status") + 1]
+    if status in os.environ.get("FAKE_ACLI_STATUSES", "Development,Review,Ready for QA").split(","):
+        print(f"✓ Work item {{key}} successfully transitioned to {{status}}"); sys.exit(0)
+    print(f"✗ Error: {{key}}: no transition to status '{{status}}'"); sys.exit(1)
+print(f"✓ {{cmd}} {{key}} done")
+"""
+
+ADF = {"type": "doc", "version": 1, "content": [
+    {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Background"}]},
+    {"type": "paragraph", "content": [{"type": "text", "text": "Doors need "},
+                                      {"type": "text", "text": "surveys", "marks": [{"type": "strong"}]}]},
+    {"type": "rule"},
+    {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Acceptance Criteria"}]},
+    {"type": "bulletList", "content": [
+        {"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "A survey is sent"}]}]},
+        {"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Nothing else"}]}]}]},
+    {"type": "blockquote", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Quoted"}]}]},
+]}
+
+
+class JiraBase(TempBoard):
+    PR = "https://github.com/o/r/pull/7"
+
+    def setUp(self):
+        if os.name == "nt":
+            self.skipTest("the fake acli is a POSIX script")
+        super().setUp()
+        self.log = os.path.join(self.dir, "acli.log")
+        fake = os.path.join(self.dir, "acli")
+        with open(fake, "w", encoding="utf-8") as f:
+            f.write(FAKE_ACLI.format(python=sys.executable))
+        os.chmod(fake, 0o755)
+        view = {"key": "MB-7", "fields": {"summary": "Send a survey", "description": ADF, "status": {"name": "To Do"}}}
+        self.env = {"KANVAS_ACLI": fake, "FAKE_ACLI_LOG": self.log, "FAKE_ACLI_VIEW": json.dumps(view)}
+
+    def run_cli(self, *args, env=None, **kw):
+        return super().run_cli(*args, env=dict(self.env, **(env or {})), **kw)
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log, encoding="utf-8") as f:
+            return [json.loads(line)[2:] for line in f]
+
+    def link(self, tid="DV-02", key="MB-7"):
+        self.run_cli("link", tid, "--jira", key)
+
+
+class JiraImportTests(JiraBase):
+    def test_import_proposes_a_card_from_the_ticket(self):
+        _, out, _ = self.run_cli("jira", "import", "mb-7", "--group", "DV", "--as", "claude-code")
+        t = self.get("DV-05")
+        self.assertIn("DV-05", out)
+        self.assertEqual((t["state"], t["title"], t["jira"], t["group"], t["by"]),
+                         ("proposed", "Send a survey", "MB-7", "DV", "claude-code"))
+        self.assertEqual(t["desc"], "## Background\n\nDoors need **surveys**\n\n---\n\n## Acceptance Criteria\n\n"
+                                    "- A survey is sent\n- Nothing else\n\n> Quoted")
+        self.assertEqual(self.calls(), [["view", "MB-7", "--json"]])
+
+    def test_import_refuses_a_ticket_already_on_the_board(self):
+        self.link("DV-03")
+        before = self.raw()
+        self.assertIn("DV-03 already tracks MB-7", self.fails("jira", "import", "MB-7"))
+        self.assertEqual(self.raw(), before)
+
+    def test_import_reports_acli_errors_and_leaves_the_board_alone(self):
+        before = self.raw()
+        self.assertIn("unauthorized", self.fails("jira", "import", "MB-7", env={"FAKE_ACLI_DOWN": "1"}))
+        self.assertIn("needs a Jira key", self.fails("jira", "import", "not a key"))
+        self.assertEqual(self.raw(), before)
+
+
+class JiraSyncTests(JiraBase):
+    def test_start_assigns_the_ticket_to_me_and_moves_it_to_development(self):
+        self.link()
+        _, out, _ = self.run_cli("start", "DV-02")
+        self.assertEqual(self.calls(), [["assign", "--key", "MB-7", "--assignee", "@me", "--yes"],
+                                        ["transition", "--key", "MB-7", "--status", "Development", "--yes"]])
+        self.assertIn("Jira MB-7 followed DV-02 to doing", out)
+        self.assertEqual(self.get("DV-02")["notes"], [])
+
+    def test_finish_moves_the_ticket_to_review_and_adds_the_pr(self):
+        self.link()
+        self.run_cli("start", "DV-02")
+        self.run_cli("link", "DV-02", "--pr", self.PR)
+        self.run_cli("finish", "DV-02", "-m", "Done", "--handover", "H")
+        self.assertEqual(self.calls()[2:], [["transition", "--key", "MB-7", "--status", "Review", "--yes"],
+                                            ["comment", "create", "--key", "MB-7", "--body", f"PR: {self.PR}"]])
+
+    def test_a_failed_step_lands_as_a_card_note_and_the_move_still_happens(self):
+        self.link()
+        _, _, err = self.run_cli("start", "DV-02", env={"FAKE_ACLI_STATUSES": ""})
+        t = self.get("DV-02")
+        self.assertEqual(t["state"], "doing")
+        note = t["notes"][-1]
+        self.assertEqual(note["by"], "kanvas")
+        self.assertIn("Jira MB-7 did not follow the move to doing", note["text"])
+        self.assertIn("no transition to status 'Development'", note["text"])
+        self.assertIn("Jira MB-7 did not follow", err)
+
+    def test_review_without_a_pr_says_so_on_the_card(self):
+        self.link()
+        self.run_cli("start", "DV-02")
+        self.run_cli("finish", "DV-02", "-m", "Done")
+        self.assertIn("no PR on the card", self.get("DV-02")["notes"][-1]["text"])
+
+    def test_tasks_without_a_ticket_never_call_acli(self):
+        self.run_cli("start", "DV-02")
+        self.run_cli("finish", "DV-02", "-m", "Done")
+        self.run_cli("jira", "import", "MB-7")
+        self.assertEqual(self.calls(), [["view", "MB-7", "--json"]])
+
+    def test_moves_only_fire_on_a_change_of_state(self):
+        self.link()
+        self.run_cli("start", "DV-02")
+        self.run_cli("note", "DV-02", "progress")
+        self.assertEqual(len(self.calls()), 2)
+
+
+class JiraServerTests(JiraBase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict(os.environ, self.env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.server = kanvas.start_server(self.path, "127.0.0.1", 0, quiet=True)
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.api = f"/{kanvas.board_name(self.path)}/api/board"
+
+    def save(self, board):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        conn.request("PUT", self.api, json.dumps(board).encode("utf-8"),
+                     {"Content-Type": "application/json", "If-Match": kanvas.etag_of(self.raw())})
+        self.assertEqual(conn.getresponse().status, 200)
+        conn.close()
+
+    def wait_for_calls(self, n):
+        for _ in range(100):
+            if len(self.calls()) >= n:
+                return self.calls()
+            time.sleep(0.05)
+        self.fail(f"acli ran {self.calls()}")
+
+    def test_marking_done_in_the_browser_moves_the_ticket_to_qa(self):
+        self.link()
+        self.run_cli("start", "DV-02")
+        board = self.board()
+        kanvas.find_task(board, "DV-02")["state"] = "done"
+        self.save(board)
+        calls = self.wait_for_calls(4)
+        self.assertEqual(calls[2:], [["transition", "--key", "MB-7", "--status", "Ready for Test", "--yes"],
+                                     ["transition", "--key", "MB-7", "--status", "Ready for QA", "--yes"]])
+        time.sleep(0.2)
+        self.assertEqual(self.get("DV-02")["notes"], [])
+
+    def test_a_failed_step_from_the_browser_lands_as_a_card_note(self):
+        self.link()
+        os.environ["FAKE_ACLI_DOWN"] = "1"
+        board = self.board()
+        kanvas.find_task(board, "DV-02")["state"] = "doing"
+        self.save(board)
+        for _ in range(100):
+            notes = self.get("DV-02").get("notes") or []
+            if notes:
+                break
+            time.sleep(0.05)
+        self.assertIn("Jira MB-7 did not follow the move to doing", notes[-1]["text"])
+
+
+class AdfTests(unittest.TestCase):
+    def test_unknown_nodes_keep_their_text(self):
+        doc = {"type": "doc", "content": [{"type": "panel", "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": "a"}, {"type": "hardBreak"},
+                                              {"type": "mention", "attrs": {"text": "@Tom"}}]}]},
+            {"type": "orderedList", "content": [{"type": "listItem", "content": [
+                {"type": "paragraph", "content": [{"type": "text", "text": "one"}]}]}]}]}
+        self.assertEqual(kanvas.adf_to_markdown(doc), "a\n@Tom\n\n1. one")
+        self.assertEqual(kanvas.adf_to_markdown(None), "")
 
 
 if __name__ == "__main__":
