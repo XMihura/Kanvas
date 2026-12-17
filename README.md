@@ -217,7 +217,8 @@ You type `kanvas <command>`; `kanvas -h` lists the commands and `kanvas <command
 | `show ID` | Details, dependencies and notes |
 | `list [STATE or GROUP]` | Tasks by group, optionally filtered |
 | `start ID [-m NOTE]` | To do to doing, or take over a task you started in the board |
-| `finish ID -m SUMMARY` | Doing to review, or to done for tasks a YOLO task depends on; the summary is required and kept as a note |
+| `finish ID -m SUMMARY` | Doing to review, or to done for tasks a YOLO task depends on; the summary is required and kept as a note. A task with a PR also needs `--handover TEXT` or `--handover-file PATH` |
+| `link ID --pr URL --jira KEY` | Link a task to its pull request and Jira ticket, shown as chips on its card; `link --jira-site URL` sets the board's Jira site |
 | `pause ID [-m NOTE]` | Doing back to to do |
 | `note ID TEXT` | Append a note; descriptions stay as the human wrote them |
 | `attach ID IMAGE [IMAGE ...] [-m TEXT]` | Append a note with images, such as screenshots; PNG, JPEG, GIF and WebP up to 10 MB |

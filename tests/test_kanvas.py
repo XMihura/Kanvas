@@ -198,8 +198,17 @@ class FormatTests(unittest.TestCase):
             {"at": "2026-10-19T11:00:00Z", "by": "human", "text": "A", "answer": {"Which?": "A", "Many?": ["x", "y"]}},
             {"at": "2026-10-19T12:00:00Z", "by": "human", "text": "In the terminal", "answer": "terminal"},
         ]
+        board["tasks"][4].update({"handover": "## PR\nDone", "jira": "PE-1234", "pr": "https://github.com/o/r/pull/9"})
+        board["jira_site"] = "https://example.atlassian.net"
         board["unknown"] = ["kept"]
         self.assert_writers_agree(json.dumps(board, ensure_ascii=False))
+
+    def test_link_fields_go_after_the_older_task_keys(self):
+        board = kanvas.parse_board(json.dumps({"kanvas": 1, "groups": [], "tasks": [
+            {"handover": "H", "jira": "PE-1", "pr": "https://x/pull/1", "id": "G-01", "title": "x", "state": "doing",
+             "yolo_before": True, "custom": 1}]}))
+        self.assertEqual(list(json.loads(kanvas.dumps(board))["tasks"][0]),
+                         ["id", "title", "state", "yolo_before", "pr", "jira", "handover", "custom"])
 
     def test_writers_agree_on_unusual_values(self):
         """Numbers, numeric keys, keys that are special in JavaScript, missing values and lone surrogates."""
@@ -1186,6 +1195,27 @@ class ShortcutLabelTests(unittest.TestCase):
         self.assertIn("Ctrl+Z", groups[3][1])
 
 
+class TaskLinkTests(unittest.TestCase):
+    def links(self, task, site=None):
+        code = "process.stdout.write(JSON.stringify(taskLinks(input.task, input.site)));"
+        return json.loads(run_html_js(self, code, json.dumps({"task": task, "site": site})))
+
+    def test_pr_and_jira_become_links(self):
+        self.assertEqual(self.links({"pr": "https://github.com/o/r/pull/9", "jira": "PE-12"}, "https://x.atlassian.net"), [
+            {"kind": "pr", "label": "PR #9", "href": "https://github.com/o/r/pull/9"},
+            {"kind": "jira", "label": "PE-12", "href": "https://x.atlassian.net/browse/PE-12"},
+        ])
+
+    def test_a_jira_key_without_a_site_shows_without_a_link(self):
+        self.assertEqual(self.links({"jira": "PE-12"}), [{"kind": "jira", "label": "PE-12", "href": None}])
+
+    def test_unsafe_or_odd_values_never_become_links(self):
+        self.assertEqual(self.links({"pr": "javascript:alert(1)", "jira": "PE-1"}, "javascript:x"),
+                         [{"kind": "pr", "label": "PR", "href": None}, {"kind": "jira", "label": "PE-1", "href": None}])
+        self.assertEqual(self.links({"pr": 5, "jira": ["x"]}), [])
+        self.assertEqual(self.links({}), [])
+
+
 class CardLabelTests(unittest.TestCase):
     def test_a_card_is_named_by_its_id_title_state_and_who_its_foot_shows(self):
         with open(os.path.join(ROOT, "examples", "sample.json"), encoding="utf-8") as f:
@@ -1527,6 +1557,110 @@ class QuestionTests(TempBoard):
         expected = [kanvas.open_question(t) is not None for t in board["tasks"]]
         self.assertEqual(json.loads(out), expected)
         self.assertEqual(expected, [True, False, False, False, False, False, True])
+
+
+class LinkTests(TempBoard):
+    PR = "https://github.com/o/r/pull/7"
+    HANDOVER = "PR: https://github.com/o/r/pull/7\nBranch: feature/x\nVerified: tests pass"
+
+    def test_link_sets_pr_and_jira_and_show_prints_them(self):
+        self.run_cli("start", "DV-02")
+        _, out, _ = self.run_cli("link", "DV-02", "--pr", self.PR, "--jira", "pe-1234")
+        self.assertIn("DV-02", out)
+        t = self.get("DV-02")
+        self.assertEqual((t["pr"], t["jira"]), (self.PR, "PE-1234"))
+        show = self.run_cli("show", "DV-02")[1]
+        self.assertIn(f"PR:     {self.PR}", show)
+        self.assertIn("Jira:   PE-1234", show)
+        self.assertIn("OK:", self.run_cli("check")[1])
+
+    def test_jira_site_is_kept_on_the_board_and_show_prints_the_ticket_url(self):
+        self.run_cli("link", "--jira-site", "https://example.atlassian.net/")
+        self.assertEqual(self.board()["jira_site"], "https://example.atlassian.net")
+        self.run_cli("link", "DV-02", "--jira", "PE-1")
+        self.assertIn("Jira:   PE-1  https://example.atlassian.net/browse/PE-1", self.run_cli("show", "DV-02")[1])
+
+    def test_an_empty_value_clears_a_link(self):
+        self.run_cli("link", "DV-02", "--pr", self.PR, "--jira", "PE-1")
+        self.run_cli("link", "DV-02", "--pr", "")
+        t = self.get("DV-02")
+        self.assertNotIn("pr", t)
+        self.assertEqual(t["jira"], "PE-1")
+
+    def test_link_refuses_bad_values_and_leaves_the_board_alone(self):
+        before = self.raw()
+        for args, message in [
+            (["link", "DV-02"], "link needs --pr, --jira or --jira-site"),
+            (["link", "--pr", self.PR], "link --pr and --jira need a task ID"),
+            (["link", "DV-02", "--pr", "javascript:alert(1)"], "--pr needs an http(s) URL"),
+            (["link", "DV-02", "--pr", "github.com/o/r/pull/7"], "--pr needs an http(s) URL"),
+            (["link", "DV-02", "--jira", "not a key"], "--jira needs a Jira key such as PE-1234"),
+            (["link", "--jira-site", "ftp://x"], "--jira-site needs an http(s) URL"),
+            (["link", "DV-01", "--pr", self.PR], "DV-01 is done"),
+            (["link", "XX-99", "--pr", self.PR], "XX-99"),
+        ]:
+            with self.subTest(args=args):
+                self.assertIn(message, self.fails(*args))
+        self.assertEqual(self.raw(), before)
+
+    def test_link_works_on_proposals_todo_doing_and_review(self):
+        self.run_cli("start", "DV-02")
+        self.run_cli("finish", "DV-02", "-m", "Done")
+        for tid in ("DV-04", "DV-03", "DV-02"):
+            with self.subTest(tid=tid):
+                self.run_cli("link", tid, "--jira", "PE-2")
+                self.assertEqual(self.get(tid)["jira"], "PE-2")
+
+    def test_finish_refuses_a_pr_task_without_a_handover(self):
+        self.run_cli("start", "DV-02")
+        self.run_cli("link", "DV-02", "--pr", self.PR)
+        before = self.raw()
+        self.assertIn("--handover", self.fails("finish", "DV-02", "-m", "Done"))
+        self.assertEqual(self.raw(), before)
+
+    def test_finish_keeps_the_handover_and_show_prints_it(self):
+        self.run_cli("start", "DV-02")
+        self.run_cli("link", "DV-02", "--pr", self.PR)
+        self.run_cli("finish", "DV-02", "-m", "Done", "--handover", self.HANDOVER)
+        t = self.get("DV-02")
+        self.assertEqual((t["state"], t["handover"]), ("review", self.HANDOVER))
+        self.assertIn("Handover:\n  PR: https://github.com/o/r/pull/7\n  Branch: feature/x", self.run_cli("show", "DV-02")[1])
+
+    def test_finish_reads_a_long_handover_from_a_file(self):
+        path = os.path.join(self.dir, "handover.md")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(self.HANDOVER + "\n")
+        self.run_cli("start", "DV-02")
+        self.run_cli("link", "DV-02", "--pr", self.PR)
+        self.run_cli("finish", "DV-02", "--handover-file", path, "--stdin", stdin=b"Summary from stdin")
+        t = self.get("DV-02")
+        self.assertEqual(t["handover"], self.HANDOVER)
+        self.assertEqual(t["notes"][-1]["text"], "Summary from stdin")
+
+    def test_finish_without_a_pr_needs_no_handover(self):
+        self.run_cli("start", "DV-02")
+        self.run_cli("finish", "DV-02", "-m", "Done")
+        self.assertNotIn("handover", self.get("DV-02"))
+
+    def test_a_yolo_finish_of_a_pr_task_needs_a_handover_too(self):
+        board = self.board()
+        kanvas.find_task(board, "DV-03")["yolo"] = True
+        write_board(self.path, board)
+        self.run_cli("start", "DV-02")
+        self.run_cli("link", "DV-02", "--pr", self.PR)
+        before = self.raw()
+        self.assertIn("--handover", self.fails("finish", "DV-02", "-m", "Done"))
+        self.assertEqual(self.raw(), before)
+
+    def test_check_warns_about_hand_edited_links_that_are_not_safe(self):
+        board = self.board()
+        kanvas.find_task(board, "DV-02").update({"pr": "javascript:alert(1)", "jira": 5})
+        board["jira_site"] = "nope"
+        write_board(self.path, board)
+        out = self.run_cli("check")[1]
+        self.assertIn("warning: DV-02: 'pr' is not an http(s) URL", out)
+        self.assertIn("warning: DV-02: 'jira' is not a Jira key", out)
+        self.assertIn("warning: 'jira_site' is not an http(s) URL", out)
 
 
 class ChangeRequestTests(TempBoard):

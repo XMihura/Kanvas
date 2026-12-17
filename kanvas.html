@@ -244,6 +244,10 @@ button.yolo-go, button.yolo-go:hover { border: 0; color: var(--yolo-ink); font-w
 .card-foot .who { display: flex; align-items: center; gap: 5px; overflow: visible; }
 .card-foot .who > .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .card-foot .live { margin-right: 1px; }
+.link-chip { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; white-space: nowrap; color: var(--text); background: color-mix(in srgb, var(--muted) 14%, transparent); text-decoration: none; }
+a.link-chip:hover { text-decoration: underline; }
+.link-chips { display: inline-flex; gap: 4px; flex: none; }
+.p-links { display: flex; flex-wrap: wrap; gap: 6px; }
 .card-foot .q { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
 .handle { position: absolute; right: -8px; top: 50%; width: 16px; height: 16px; margin-top: -8px; border-radius: 50%; background: var(--surface); border: 2px solid var(--c); opacity: 0; cursor: crosshair; transition: opacity .15s, scale .15s; }
 .handle.in { right: auto; left: -8px; }
@@ -1071,7 +1075,7 @@ function canonical(b) {
   const out = { kanvas: 1, title: b.title || "" };
   out.groups = b.groups.map((g) => ordered(g, ["id", "name"], ["id", "name"]));
   out.tasks = b.tasks.map((t) => {
-    const o = ordered(t, ["id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before"], ["id", "title", "state"]);
+    const o = ordered(t, ["id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before", "pr", "jira", "handover"], ["id", "title", "state"]);
     if (o.notes) o.notes = o.notes.map((n) => ordered(n, ["at", "by", "edited", "text"], ["at", "by", "text"]));
     return o;
   });
@@ -1083,6 +1087,21 @@ function canonical(b) {
 const STR_ARRAY = /\[\n\s*("(?:[^"\\\n]|\\.)*"(?:,\n\s*"(?:[^"\\\n]|\\.)*")*)\n\s*\]/g;
 function serialize(b) {
   return JSON.stringify(canonical(b), null, 2).replace(STR_ARRAY, (_, items) => "[" + items.replace(/,\n\s*/g, ", ") + "]") + "\n";
+}
+
+// A task's PR and Jira chips. Only http(s) URLs become links: the values come from agents and hand edits.
+const safeUrl = (u) => (typeof u === "string" && /^https?:\/\/\S+$/.test(u) ? u : null);
+function taskLinks(t, site) {
+  const out = [];
+  if (typeof t.pr === "string" && t.pr) {
+    const n = /\/(?:pull|merge_requests)\/(\d+)/.exec(t.pr);
+    out.push({ kind: "pr", label: n ? `PR #${n[1]}` : "PR", href: safeUrl(t.pr) });
+  }
+  if (typeof t.jira === "string" && t.jira) {
+    const base = safeUrl(site);
+    out.push({ kind: "jira", label: t.jira, href: base && /^[A-Z][A-Z0-9_]*-\d+$/.test(t.jira) ? `${base.replace(/\/+$/, "")}/browse/${t.jira}` : null });
+  }
+  return out;
 }
 
 const indexOf = (b) => new Map(b.tasks.map((t) => [key(t.id), t]));
@@ -2826,6 +2845,16 @@ function cardLabel(t, vs, waits) {
   return compact(`${t.id} ${t.title}`, q ? "Waiting for you" : LABEL[vs], who || null).join(", ");
 }
 
+// The PR and Jira chips: links open in a new tab and leave the card alone, so a click neither opens nor drags it.
+function linkChips(t, cls = "link-chips") {
+  const links = taskLinks(t, board.jira_site);
+  if (!links.length) return null;
+  const stop = (e) => e.stopPropagation();
+  return h("span", { class: cls }, links.map((l) => l.href
+    ? h("a", { class: `link-chip ${l.kind}`, href: l.href, target: "_blank", rel: "noopener noreferrer", title: l.kind === "pr" ? `Open the pull request: ${l.href}` : `Open ${l.label} in Jira`, onclick: stop, onpointerdown: stop }, l.label)
+    : h("span", { class: `link-chip ${l.kind}`, title: l.kind === "jira" ? "No Jira site set for this board: kanvas link --jira-site URL" : "Not an http(s) link" }, l.label)));
+}
+
 function cardFoot(t) {
   const vs = vstate(t), notes = t.notes.length, q = openQuestion(t), w = vs === "doing" || vs === "review" ? worker(t) : null;
   let left = null;
@@ -2844,7 +2873,7 @@ function cardFoot(t) {
   } else {
     left = h("span", { class: "grow" });
   }
-  return h("div", { class: "card-foot" }, left, notes ? h("span", { title: `${notes} note${notes > 1 ? "s" : ""}` }, icon("note"), ` ${notes}`) : null);
+  return h("div", { class: "card-foot" }, left, linkChips(t), notes ? h("span", { title: `${notes} note${notes > 1 ? "s" : ""}` }, icon("note"), ` ${notes}`) : null);
 }
 
 const isYoloTarget = (t) => yoloActive(t) && same(yoloVia(t), t.id);
@@ -4086,7 +4115,11 @@ function fillPanel(panel, t) {
   panel.replaceChildren(head,
     h("div", { class: "p-body" },
       title,
+      linkChips(t, "p-links"),
       nowCard(t, vs, ro, top),
+      typeof t.handover === "string" && t.handover ? h("section", { class: "p-sec" },
+        h("div", { class: "section-head" }, "Handover"),
+        h("div", { class: "md handover", html: markdown(t.handover) })) : null,
       desc ? h("section", { class: "p-sec" },
         t.desc || ui.editingDesc ? h("div", { class: "section-head" }, "Description",
           checks.length ? [h("span", { class: "lane-bar", title: `${done} of ${checks.length} checked` }, h("i", { style: `width:${(100 * done) / checks.length}%` })), h("span", { class: "count" }, `${done}/${checks.length}`)] : null,

@@ -363,6 +363,28 @@ class BrowserSmokeTests(unittest.TestCase):
                    timeout=5)
         self.assertEqual(self.page.logged(), [])
 
+    def test_pr_and_jira_chips_open_their_pages_and_the_panel_shows_the_handover(self):
+        self.cli("link", "--jira-site", "https://example.atlassian.net")
+        self.cli("link", "BE-03", "--pr", "https://github.com/o/r/pull/42", "--jira", "PE-7")
+        self.load()
+        chips = "[...document.querySelectorAll('[data-id=\"BE-03\"] a.link-chip')].map((a) => [a.textContent, a.href, a.target])"
+        self.until("the chips on the card", f"{chips}.length === 2")
+        self.assertEqual(self.page.js(chips), [["PR #42", "https://github.com/o/r/pull/42", "_blank"],
+                                               ["PE-7", "https://example.atlassian.net/browse/PE-7", "_blank"]])
+        # A chip opens its page and leaves the card alone (the test stops the navigation itself).
+        self.page.js("document.addEventListener('click', (e) => { if (e.target.closest('a.link-chip')) e.preventDefault(); }, true)")
+        self.page.js("document.querySelector('[data-id=\"BE-03\"] a.link-chip').click()")
+        time.sleep(0.3)
+        self.assertTrue(self.page.js("document.querySelector('#panel').hidden"))
+
+        self.cli("finish", "BE-03", "-m", "Done", "--handover", "Branch: **feature/search**\n\n- Risk: none")
+        self.open_task("BE-03")
+        panel_chips = "[...document.querySelectorAll('#panel a.link-chip')].map((a) => a.href)"
+        self.until("the chips in the panel", f"{panel_chips}.length === 2")
+        self.until("the handover in the panel", "document.querySelector('#panel .handover strong')?.textContent === 'feature/search'")
+        self.assertIn("handover", self.page.js("document.querySelector('#panel').innerText").lower())
+        self.assertEqual(self.page.logged(), [])
+
     def test_a_task_started_in_the_board_names_the_human_until_an_agent_takes_it_over(self):
         self.load()
         self.open_task("FE-04")

@@ -48,9 +48,12 @@ STATES = ("proposed", "todo", "doing", "review", "done")
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-\d+$")
 PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9]{0,5}$")
 UNGROUPED_PREFIX = "G"
+URL_RE = re.compile(r"^https?://\S+$")
+JIRA_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-\d+$")
 # Keys added after the first release go last: older versions write the keys they do not know after the ones they
 # know, so they write the same file.
-TASK_KEYS = ("id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before")
+TASK_KEYS = ("id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before", "pr", "jira",
+             "handover")
 REQUIRED_TASK_KEYS = ("id", "title", "state")
 GROUP_KEYS = ("id", "name")
 NOTE_KEYS = ("at", "by", "edited", "text")
@@ -799,6 +802,13 @@ def problems(board):
             pending = [d for d in unmet_deps(t, tasks) if d.upper() in tasks]
             if pending:
                 warnings.append(f"{tid} is {t['state']} but depends on unfinished {', '.join(pending)}")
+    for t in board["tasks"]:
+        if t.get("pr") and not URL_RE.match(str(t["pr"])):
+            warnings.append(f"{t['id']}: 'pr' is not an http(s) URL")
+        if t.get("jira") and not JIRA_KEY_RE.match(str(t["jira"])):
+            warnings.append(f"{t['id']}: 'jira' is not a Jira key")
+    if board.get("jira_site") and not URL_RE.match(str(board["jira_site"])):
+        warnings.append("'jira_site' is not an http(s) URL")
     for cycle in find_cycles(board):
         errors.append("Circular dependency: " + " -> ".join(cycle + [cycle[0]]))
     return errors, warnings
@@ -931,6 +941,10 @@ def print_task(board, task):
         print(f"Revise: the human asked for changes (see the notes); change the proposal with "
               f"`{command_line('edit ' + task['id'])}` and say what you changed with -m, which answers the request")
     print(f"Group:  {group_label(board, task.get('group'))}")
+    if task.get("pr"):
+        print(f"PR:     {task['pr']}")
+    if task.get("jira"):
+        print(f"Jira:   {task['jira']}" + (f"  {board['jira_site']}/browse/{task['jira']}" if board.get("jira_site") else ""))
     if task.get("by"):
         print(f"By:     {task['by']}" + (f", {task['at']}" if task.get("at") else ""))
     via = cover.get(task["id"].upper())
@@ -961,6 +975,9 @@ def print_task(board, task):
             print(f"  {t['id']}  {t['title']}  ({view_state(t, tasks)}){yolo_mark(t, cover)}")
     print("\nDescription:")
     print(_indent(task.get("desc") or "(none)"))
+    if task.get("handover"):
+        print("\nHandover:")
+        print(_indent(str(task["handover"])))
     if task.get("notes"):
         print("\nNotes:")
         for n in task["notes"]:
@@ -1232,11 +1249,18 @@ def cmd_finish(args):
             "finish needs a summary of what you did, e.g. "
             f'`{command_line("finish " + args.id)} -m "Added X; tests pass"` (or pipe it with --stdin)'
         )
+    handover = read_input(args.handover, False, args.handover_file, "handover")
 
     def op(board):
         t = find_task(board, args.id)
         if t["state"] != "doing":
             raise KanvasError(f"{t['id']} is {view_state(t, task_map(board))}; only tasks in progress can be finished")
+        if t.get("pr") and not handover:
+            raise KanvasError(f"{t['id']} has a PR, so finish needs a handover for its reviewer: --handover TEXT or "
+                              "--handover-file PATH with the PR, branch, worktree, decisions, how you verified it, "
+                              "risks and what to check")
+        if handover:
+            t["handover"] = handover
         add_note(t, summary, actor(args))
         via = yolo_cover(board).get(t["id"].upper())
         t["state"] = "done" if via and via.upper() != t["id"].upper() else "review"
@@ -1256,6 +1280,41 @@ def cmd_finish(args):
         print(f"Finished {t['id']} (doing -> review). YOLO is set on it, so a human reviews it; its YOLO chain is complete.")
     else:
         print(f"Finished {t['id']} (doing -> review). A human will review it.")
+
+
+def cmd_link(args):
+    path = board_path(args)
+    if args.pr is None and args.jira is None and args.jira_site is None:
+        raise KanvasError("link needs --pr, --jira or --jira-site")
+    if (args.pr is not None or args.jira is not None) and not args.id:
+        raise KanvasError("link --pr and --jira need a task ID")
+    pr, jira = (args.pr or "").strip(), (args.jira or "").strip().upper()
+    site = (args.jira_site or "").strip().rstrip("/")
+    if pr and not URL_RE.match(pr):
+        raise KanvasError("--pr needs an http(s) URL, e.g. https://github.com/owner/repo/pull/12")
+    if jira and not JIRA_KEY_RE.match(jira):
+        raise KanvasError("--jira needs a Jira key such as PE-1234")
+    if site and not URL_RE.match(site):
+        raise KanvasError("--jira-site needs an http(s) URL, e.g. https://example.atlassian.net")
+
+    def op(board):
+        if args.jira_site is not None:
+            board["jira_site"] = site
+        if not args.id:
+            return None
+        t = find_task(board, args.id)
+        if t["state"] == "done":
+            raise KanvasError(f"{t['id']} is done; propose a follow-up task instead")
+        for k, v in (("pr", args.pr and pr), ("jira", args.jira and jira)):
+            if v is not None:
+                t[k] = v  # canonical() drops an empty value, which clears the link
+        return t
+
+    t = mutate(path, op)
+    if args.jira_site is not None:
+        print(f"Jira site set to {site}" if site else "Jira site cleared")
+    if t:
+        print(f"Linked {t['id']}: " + ", ".join(f"{k} {t.get(k) or '(none)'}" for k in ("pr", "jira")))
 
 
 def cmd_pause(args):
@@ -3174,6 +3233,13 @@ def build_parser():
     p.add_argument("id")
     p.add_argument("-m", "--message", help="summary of what you did")
     text_sources(p, "summary")
+    p.add_argument("--handover", help="handover for the reviewer (Markdown); needed when the task has a PR")
+    p.add_argument("--handover-file", metavar="PATH", help="read the handover from a UTF-8 file")
+    p = add("link", cmd_link, "link a task to its pull request and Jira ticket, or set the board's Jira site")
+    p.add_argument("id", nargs="?")
+    p.add_argument("--pr", metavar="URL", help="pull request URL; an empty value clears it")
+    p.add_argument("--jira", metavar="KEY", help="Jira key such as PE-1234; an empty value clears it")
+    p.add_argument("--jira-site", metavar="URL", help="the board's Jira site, e.g. https://example.atlassian.net")
     p = add("pause", cmd_pause, "stop working on a task (doing -> todo)")
     p.add_argument("id")
     p.add_argument("-m", "--message", help="optional note on why")

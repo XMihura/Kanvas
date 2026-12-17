@@ -102,7 +102,8 @@ The human decides from what you write on the board: whether to approve a proposa
 | `list [STATE or GROUP]` | Tasks by group; filter by state (`ready`, `blocked`, ...) or group |
 | `blocked` | Blocked tasks and what they wait on |
 | `start ID [-m NOTE]` | todo -> doing |
-| `finish ID -m SUMMARY` | doing -> review, or done for tasks a YOLO task depends on (the summary is required) |
+| `finish ID -m SUMMARY [--handover TEXT]` | doing -> review, or done for tasks a YOLO task depends on (the summary is required; a task with a PR also needs `--handover` or `--handover-file PATH`: PR, branch, worktree, decisions, how you verified it, risks, what to check) |
+| `link ID [--pr URL] [--jira KEY]` | Link a task to its pull request and Jira ticket; `link --jira-site URL` sets the board's Jira site once |
 | `pause ID [-m NOTE]` | doing -> todo |
 | `note ID TEXT` | Append a note |
 | `attach ID IMAGE [IMAGE ...] [-m TEXT]` | Append a note with images (PNG, JPEG, GIF, WebP), such as screenshots of the result; prints the Markdown to show them in a proposal's description too |
