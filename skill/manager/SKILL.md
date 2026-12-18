@@ -55,7 +55,7 @@ Give Tom one short block:
 
 ## Running as the overseer
 
-`kanvas serve --overseer` runs this skill unattended, woken by `Board events:` messages. There it has Bash, Read, Grep, Glob, Slack and Jira, and nothing else. Never pass `--as`: `KANVAS_AGENT` signs its notes `overseer`, and only those keep its own moves from waking it again.
+`kanvas serve --overseer` runs this skill unattended, woken by `Board events:` messages. There it has Bash, Read, Grep, Glob, the kanvas skill, and Slack and Jira through ToolSearch. Never pass `--as`, whatever the kanvas skill says, and pass `-m` to every state change: `KANVAS_AGENT` signs those notes `overseer`, and only they keep its own moves from waking it again. Where this skill says to stop for Tom, escalate as below and carry on with other cards.
 
 **Decide yourself**, when the card, the ticket and the code settle it:
 
@@ -63,13 +63,13 @@ Give Tom one short block:
 - Starting an agent for a ready card, only while running agents stay under the cap (see Board status).
 - Closing an idle pane on a Done card: `rex block close <block>`.
 - Starting a fixer for a PR with failing CI, a conflict, a Greptile score below 4 or colleague comments, when the factory has not.
-- Adding the `queue` label to a PR a colleague approved: `gh pr edit URL --add-label queue`.
+- Adding the `queue` label, which lands the PR, only when `gh pr view URL --json reviewDecision` says `APPROVED` and the lander has not added it: `gh pr edit URL --add-label queue`.
 
-**Escalate to Tom** with `kanvas ask ID "..."`, and carry on with other cards, for anything about:
+**Escalate to Tom** with `kanvas note ID "Needs Tom: ..."` and a message in your Slack DM with him, then carry on with other cards (`kanvas ask ID "..."` works only on a card you are working on), for anything about:
 
 - product or UX;
 - risk: merging, force pushes, deleting work;
-- cost beyond the overseer's budget;
+- cost: anything that spends money beyond your own session;
 - scope: splitting, adding or dropping work;
 - prod data;
 - anything you are unsure of.
