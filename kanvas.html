@@ -243,10 +243,21 @@ button.yolo-go, button.yolo-go:hover { border: 0; color: var(--yolo-ink); font-w
 /* The live dot's ring reaches 6px past the dot, so only the text clips. */
 .card-foot .who { display: flex; align-items: center; gap: 5px; overflow: visible; }
 .card-foot .who > .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The name gives way to the PR chip first; the agent mark (15px) and live dot (7px + 1px + 5px gap) keep their room. */
+.card-foot .who { min-width: 15px; }
+.card-foot .who:has(.live) { min-width: 28px; }
+.card-foot .who > .agent { flex: none; }
+.card-foot .link-chips { flex: 0 1 auto; min-width: 0; overflow: hidden; }
 .card-foot .live { margin-right: 1px; }
 .link-chip { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; white-space: nowrap; color: var(--text); background: color-mix(in srgb, var(--muted) 14%, transparent); text-decoration: none; }
 a.link-chip:hover { text-decoration: underline; }
 .link-chips { display: inline-flex; gap: 4px; flex: none; }
+.link-chip .pr-mark { display: inline-flex; align-items: center; gap: 2px; margin-left: 5px; font-weight: 600; color: var(--muted); }
+.link-chip .pr-mark .icon svg { width: 11px; height: 11px; }
+.pr-mark.ci-passed, .pr-mark.review-approved, .pr-mark.state-merged { color: var(--done); }
+.pr-mark.ci-failed, .pr-mark.review-changes, .pr-mark.state-closed { color: var(--danger); }
+.pr-mark.ci-pending { color: var(--yolo-mark); }
+.link-chips .pr-mark.review .tx { display: none; } /* cards are narrow: the icon, title and panel say it */
 .p-links { display: flex; flex-wrap: wrap; gap: 6px; }
 .card-foot .q { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
 .handle { position: absolute; right: -8px; top: 50%; width: 16px; height: 16px; margin-top: -8px; border-radius: 50%; background: var(--surface); border: 2px solid var(--c); opacity: 0; cursor: crosshair; transition: opacity .15s, scale .15s; }
@@ -929,6 +940,9 @@ const ICONS = {
   moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  dot: '<circle cx="12" cy="12" r="4" fill="currentColor"/>',
+  approved: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+  changes: '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/>',
   back: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 5 5v6"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
   redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>',
@@ -1075,7 +1089,7 @@ function canonical(b) {
   const out = { kanvas: 1, title: b.title || "" };
   out.groups = b.groups.map((g) => ordered(g, ["id", "name"], ["id", "name"]));
   out.tasks = b.tasks.map((t) => {
-    const o = ordered(t, ["id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before", "pr", "jira", "handover"], ["id", "title", "state"]);
+    const o = ordered(t, ["id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before", "pr", "jira", "handover", "pr_status"], ["id", "title", "state"]);
     if (o.notes) o.notes = o.notes.map((n) => ordered(n, ["at", "by", "edited", "text"], ["at", "by", "text"]));
     return o;
   });
@@ -1091,11 +1105,32 @@ function serialize(b) {
 
 // A task's PR and Jira chips. Only http(s) URLs become links: the values come from agents and hand edits.
 const safeUrl = (u) => (typeof u === "string" && /^https?:\/\/\S+$/.test(u) ? u : null);
+// The lander's pr_status (kanvas.py pr_status) as marks on the PR chip. Only known values show: the file may be hand-edited.
+const PR_STATES = { draft: "Draft", open: "Open", merged: "Merged", closed: "Closed" };
+const PR_CI = { passed: ["check", "CI passed"], failed: ["x", "CI failed"], pending: ["dot", "CI running"] };
+const PR_REVIEW = { approved: ["approved", "Approved", "approved"], changes: ["changes", "Changes", "changes requested"], waiting: [null, null, "waiting for review"] };
+const own = (o, k) => typeof k === "string" && Object.prototype.hasOwnProperty.call(o, k);
+function prMarks(s) {
+  if (!isObj(s)) return {};
+  const marks = [], said = [];
+  if (own(PR_STATES, s.state)) { marks.push({ kind: "state", value: s.state, text: PR_STATES[s.state] }); said.push(PR_STATES[s.state]); }
+  if (own(PR_CI, s.ci)) { marks.push({ kind: "ci", value: s.ci, icon: PR_CI[s.ci][0] }); said.push(PR_CI[s.ci][1]); }
+  if (Number.isInteger(s.greptile) && s.greptile >= 0 && s.greptile <= 5) {
+    marks.push({ kind: "greptile", value: String(s.greptile), icon: "spark", text: `${s.greptile}/5` });
+    said.push(`Greptile ${s.greptile}/5`);
+  }
+  if (own(PR_REVIEW, s.review)) {
+    const [ic, text, spoken] = PR_REVIEW[s.review];
+    if (ic) marks.push({ kind: "review", value: s.review, icon: ic, text });
+    said.push(spoken);
+  }
+  return marks.length ? { marks, summary: said.join(", ") } : {};
+}
 function taskLinks(t, site) {
   const out = [];
   if (typeof t.pr === "string" && t.pr) {
     const n = /\/(?:pull|merge_requests)\/(\d+)/.exec(t.pr);
-    out.push({ kind: "pr", label: n ? `PR #${n[1]}` : "PR", href: safeUrl(t.pr) });
+    out.push(Object.assign({ kind: "pr", label: n ? `PR #${n[1]}` : "PR", href: safeUrl(t.pr) }, prMarks(t.pr_status)));
   }
   if (typeof t.jira === "string" && t.jira) {
     const base = safeUrl(site);
@@ -2852,9 +2887,11 @@ function linkChips(t, cls = "link-chips") {
   const links = taskLinks(t, board.jira_site);
   if (!links.length) return null;
   const stop = (e) => e.stopPropagation();
+  const body = (l) => [l.label, ...(l.marks || []).map((m) => h("span", { class: `pr-mark ${m.kind} ${m.kind}-${m.value}`, "aria-hidden": "true" }, m.icon ? icon(m.icon) : null, m.text ? h("span", { class: "tx" }, m.text) : null))];
+  const said = (l) => (l.summary ? `${l.label}: ${l.summary}` : null);
   return h("span", { class: cls }, links.map((l) => l.href
-    ? h("a", { class: `link-chip ${l.kind}`, href: l.href, target: "_blank", rel: "noopener noreferrer", title: l.kind === "pr" ? `Open the pull request: ${l.href}` : `Open ${l.label} in Jira`, onclick: stop, onpointerdown: stop }, l.label)
-    : h("span", { class: `link-chip ${l.kind}`, title: l.kind === "jira" ? "No Jira site set for this board: kanvas link --jira-site URL" : "Not an http(s) link" }, l.label)));
+    ? h("a", { class: `link-chip ${l.kind}`, href: l.href, target: "_blank", rel: "noopener noreferrer", "aria-label": said(l), title: l.kind === "pr" ? `${said(l) ? said(l) + ". " : ""}Open the pull request: ${l.href}` : `Open ${l.label} in Jira`, onclick: stop, onpointerdown: stop }, ...body(l))
+    : h("span", { class: `link-chip ${l.kind}`, "aria-label": said(l), title: l.kind === "jira" ? "No Jira site set for this board: kanvas link --jira-site URL" : "Not an http(s) link" }, ...body(l))));
 }
 
 function cardFoot(t) {
