@@ -5,6 +5,7 @@ import atexit
 import base64
 import contextlib
 import http.client
+import http.server
 import io
 import json
 import os
@@ -2657,7 +2658,9 @@ class ConcurrencyTests(TempBoard):
         self.assertLess(time.monotonic() - started, 5)
 
 
-class ServerTests(TempBoard):
+class ServerBase(TempBoard):
+    """A board served on a free port, with a helper for raw requests."""
+
     def setUp(self):
         super().setUp()
         self.server = kanvas.start_server(self.path, "127.0.0.1", 0, quiet=True)
@@ -2678,6 +2681,8 @@ class ServerTests(TempBoard):
         finally:
             conn.close()
 
+
+class ServerTests(ServerBase):
     def put(self, board, etag=None, ctype="application/json"):
         headers = {"Content-Type": ctype}
         if etag:
@@ -4955,6 +4960,150 @@ class ManagerSkillTests(unittest.TestCase):
                     parser.parse_args(shlex.split(cmd)[1:])
                 except SystemExit:
                     self.fail(f"{cmd}: {err.getvalue().strip()}")
+
+
+class OverseerProxyTests(ServerBase):
+    """`serve --overseer`: the board's port passes chat and the stream through to the sidecar."""
+
+    def setUp(self):
+        super().setUp()
+        self.got = []
+        got = self.got
+
+        class Sidecar(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                got.append((self.path, self.headers["Host"], self.headers["Content-Type"], body))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"queued": true}')
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(b'data: {"kind": "text", "text": "hi"}\n\n')
+                self.wfile.flush()
+                got.append("sent")
+                time.sleep(2)  # the stream stays open: the event must arrive before it ends
+
+        sidecar = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Sidecar)
+        threading.Thread(target=sidecar.serve_forever, daemon=True).start()
+        self.addCleanup(sidecar.server_close)
+        self.addCleanup(sidecar.shutdown)
+        self.server.overseer = mock.Mock(port=sidecar.server_address[1])
+
+    def test_chat_passes_through_to_the_sidecar(self):
+        status, _, body = self.request("POST", "/api/overseer/chat", b'{"text": "hello"}', {"Content-Type": "application/json"})
+        self.assertEqual((status, json.loads(body)), (200, {"queued": True}))
+        port = self.server.overseer.port
+        self.assertEqual(self.got, [("/chat", f"127.0.0.1:{port}", "application/json", b'{"text": "hello"}')])
+
+    def test_chat_needs_json(self):
+        status, _, _ = self.request("POST", "/api/overseer/chat", b"text=hello", {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 415)
+        self.assertEqual(self.got, [])
+
+    def test_the_stream_passes_events_as_they_come(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/api/overseer/stream")
+        r = conn.getresponse()
+        self.assertEqual((r.status, r.getheader("Content-Type")), (200, "text/event-stream"))
+        start = time.monotonic()
+        self.assertEqual(r.fp.readline(), b'data: {"kind": "text", "text": "hi"}\n')
+        self.assertLess(time.monotonic() - start, 1.5)
+
+    def test_off_without_overseer(self):
+        self.server.overseer = None
+        self.assertEqual(self.request("POST", "/api/overseer/chat", b"{}", {"Content-Type": "application/json"})[0], 404)
+        self.assertEqual(self.request("GET", "/api/overseer/stream")[0], 404)
+
+    def test_a_sidecar_that_is_down_answers_503(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.server.overseer = mock.Mock(port=s.getsockname()[1])
+        self.assertEqual(self.request("POST", "/api/overseer/chat", b"{}", {"Content-Type": "application/json"})[0], 503)
+        self.assertEqual(self.request("GET", "/api/overseer/stream")[0], 503)
+
+
+class OverseerSupervisorTests(unittest.TestCase):
+    """The sidecar restarts when it dies, resumes its conversation, and starts a fresh one each day."""
+
+    CHILD = ("import json, os, sys; "
+             "print(json.dumps({'kind': 'init', 'session': 'S-' + sys.argv[1], "
+             "'key': os.environ.get('ANTHROPIC_API_KEY')}), flush=True); "
+             "open(sys.argv[2], 'a').write(json.dumps(sys.argv[3:]) + chr(10)); {exit}")
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="kanvas-overseer-")
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.runs = os.path.join(self.dir, "runs.jsonl")
+        self.day = "2026-12-18"
+        self.out = io.StringIO()
+
+    def overseer(self, exit_code="sys.exit(1)"):
+        child = self.CHILD.replace("{exit}", exit_code)
+        runs = self.runs
+        n = iter(range(100))
+        ov = kanvas.Overseer(os.path.join(self.dir, "kanvas.json"), os.path.join(self.dir, "overseer.json"),
+                             command=lambda port, resume: [sys.executable, "-c", child, str(next(n)), runs]
+                             + (["--resume", resume] if resume else []),
+                             today=lambda: self.day, out=self.out)
+        ov.POLL, ov.RESTART = 0.05, 0.05
+        self.addCleanup(ov.stop)
+        return ov
+
+    def started(self, count):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if os.path.exists(self.runs):
+                lines = kanvas.read_text_file(self.runs).splitlines()
+                if len(lines) >= count:
+                    return [json.loads(x) for x in lines]
+            time.sleep(0.02)
+        self.fail(f"the sidecar did not start {count} times")
+
+    def test_a_sidecar_that_dies_restarts_and_resumes_its_conversation(self):
+        ov = self.overseer()
+        ov.start()
+        runs = self.started(3)
+        self.assertEqual(runs[0], [])
+        self.assertIn(runs[1], (["--resume", "S-0"],))
+        self.assertIn("restarting", self.out.getvalue())
+
+    def test_a_new_day_starts_a_fresh_conversation(self):
+        ov = self.overseer(exit_code="import time; time.sleep(30)")
+        ov.start()
+        self.started(1)
+        deadline = time.monotonic() + 5
+        while "S-0" not in kanvas.read_text_file(ov.state) if os.path.exists(ov.state) else True:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        self.day = "2026-12-19"
+        self.assertEqual(self.started(2)[1], [])
+
+    def test_the_sidecar_runs_without_an_api_key(self):
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-stray"}):
+            ov = self.overseer(exit_code="import time; time.sleep(30)")
+            ov.start()
+            self.started(1)
+        deadline = time.monotonic() + 5
+        while '"key": null' not in self.out.getvalue():
+            self.assertLess(time.monotonic(), deadline, self.out.getvalue())
+            time.sleep(0.02)
+        self.assertNotIn("sk-stray", self.out.getvalue())
+
+    def test_stop_ends_the_sidecar(self):
+        ov = self.overseer(exit_code="import time; time.sleep(30)")
+        ov.start()
+        self.started(1)
+        proc = ov.proc
+        ov.stop()
+        self.assertIsNotNone(proc.poll())
 
 
 if __name__ == "__main__":

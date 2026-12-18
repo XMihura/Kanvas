@@ -68,7 +68,7 @@ async def ask_tom(tool, inp, context):
     return PermissionResultDeny(message="The human must approve this; it is in their Needs-you queue. Carry on with other work.")
 
 
-def options(board_dir, budget, settings=None):
+def options(board_dir, budget, settings=None, resume=None):
     with open(SKILL, encoding="utf-8") as f:
         skill = f.read()
     return ClaudeAgentOptions(
@@ -85,11 +85,12 @@ def options(board_dir, budget, settings=None):
         settings=settings,
         env={"KANVAS_AGENT": ME},
         max_budget_usd=budget,
+        resume=resume,
     )
 
 
-async def run_session(board_path, inbox, budget, settings=None):
-    async with ClaudeSDKClient(options=options(os.path.dirname(board_path), budget, settings)) as client:
+async def run_session(board_path, inbox, budget, settings=None, resume=None):
+    async with ClaudeSDKClient(options=options(os.path.dirname(board_path), budget, settings, resume)) as client:
         while True:
             text = await inbox.get()
             publish("input", text=text)
@@ -245,7 +246,11 @@ async def main():
     ap.add_argument("--budget", type=float, default=1.0, help="max_budget_usd for the session (spike safety cap)")
     ap.add_argument("--ask-rule", help="spike only: add this permissions.ask rule, e.g. 'Bash(date:*)'")
     ap.add_argument("--say", help="send this first message, then keep running")
+    ap.add_argument("--resume", help="session id of the conversation to carry on (kanvas serve --overseer passes it)")
     args = ap.parse_args()
+    # It runs on the human's Claude login: a stray key must not bill an account by surprise. The init event's
+    # api_key_source shows which one it used.
+    os.environ.pop("ANTHROPIC_API_KEY", None)
     board_path = args.board or gates.kanvas.find_board(os.getcwd())
     if not board_path or not os.path.isfile(board_path):
         sys.exit("No kanvas.json found here or above; pass --board PATH.")
@@ -257,7 +262,8 @@ async def main():
     if args.say:
         await inbox.put(args.say)
     await asyncio.gather(run_session(board_path, inbox, args.budget,
-                                     json.dumps({"permissions": {"ask": [args.ask_rule]}}) if args.ask_rule else None), watch_board(board_path, inbox))
+                                     json.dumps({"permissions": {"ask": [args.ask_rule]}}) if args.ask_rule else None,
+                                     args.resume), watch_board(board_path, inbox))
 
 
 if __name__ == "__main__":

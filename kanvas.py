@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import socketserver
 import stat
@@ -2420,6 +2421,7 @@ class BoardServer(ThreadingHTTPServer):
         self.missing_boards = {}  # name -> first time the file was absent
         self.stop_at = None
         self.stopping = False
+        self.overseer = None  # the Overseer of `serve --overseer`, on the main server
         if path:
             self.add_board(path)
 
@@ -2710,6 +2712,52 @@ class BoardHandler(BaseHTTPRequestHandler):
         except UnicodeDecodeError:
             return self._error(400, "Expected UTF-8")
 
+    def _overseer_port(self):
+        """The sidecar's port, or None after answering that the overseer is off."""
+        overseer = self.server.main.overseer
+        if overseer is None:
+            return self._error(404, "The overseer is off; start Kanvas with `kanvas serve --overseer`")
+        return overseer.port
+
+    def _overseer_chat(self):
+        port = self._overseer_port()
+        if port is None:
+            return
+        text = self._read_json()
+        if text is None:
+            return
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/chat", text.encode("utf-8"),
+                                     {"Content-Type": "application/json"})
+        try:
+            with LOCAL.open(req, timeout=10) as r:
+                return self._send(r.status, r.read())
+        except urllib.error.HTTPError as e:
+            return self._send(e.code, e.read())
+        except OSError:
+            return self._error(503, "The overseer is starting; try again in a moment")
+
+    def _overseer_stream(self):
+        """Server-sent events from the sidecar, passed on line by line as they come."""
+        port = self._overseer_port()
+        if port is None:
+            return
+        try:
+            # Longer than the sidecar's 15-second keepalive, so a quiet stream stays open.
+            upstream = LOCAL.open(f"http://127.0.0.1:{port}/stream", timeout=60)
+        except OSError:
+            return self._error(503, "The overseer is starting; try again in a moment")
+        with upstream:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                for line in upstream:
+                    self.wfile.write(line)
+                    self.wfile.flush()
+            except OSError:
+                pass  # the browser left or the sidecar stopped
+
     def do_GET(self):
         if not self._host_allowed():
             return self._error(403, "Host not allowed")
@@ -2724,6 +2772,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             if boards:
                 body += "<p><small>Run <code>kanvas serve</code> in a project to open its board here.</small></p>"
             return self._send(200, page("Kanvas", body), "text/html; charset=utf-8")
+        if parts == ["api", "overseer", "stream"]:
+            return self._overseer_stream()
         if parts == ["api", "boards"]:
             info = {"kanvas": VERSION, "boards": self._board_list(), "manage": self._may_manage()}
             return self._send(200, json.dumps(info, ensure_ascii=False).encode("utf-8"))
@@ -2806,6 +2856,8 @@ class BoardHandler(BaseHTTPRequestHandler):
         if not self._host_allowed():
             return self._error(403, "Host not allowed")
         parts = self._route()
+        if parts == ["api", "overseer", "chat"]:
+            return self._overseer_chat()
         if parts[1:] == ["api", "files"] and self.server.board_path(parts[0]) is not None:
             return self._upload_image(self.server.board_path(parts[0]))
         if parts[1:] == ["api", "phone"] and self.server.board_path(parts[0]) is not None:
@@ -3131,13 +3183,21 @@ def cmd_serve(args):
             print(f"That Kanvas is {version} and this command is {VERSION}; to switch, stop it (Ctrl+C in its terminal) and run `kanvas serve` again.")
         if not args.no_open:
             webbrowser.open(board_url)
-        if agents_wanted(args):
-            # The running Kanvas may be an older one or the login service: this process runs the agents for its board.
-            print("Running the agents for this board here (Ctrl+C to stop).")
-            try:
+        # The running Kanvas may be an older one or the login service: this process runs the work for its board.
+        overseer = start_overseer(path) if args.overseer else None
+        if overseer:
+            print("The overseer runs here, so its chat is on its own page, not on the board's port (Ctrl+C to stop).")
+        try:
+            if agents_wanted(args):
+                print("Running the agents for this board here (Ctrl+C to stop).")
                 agent_loop(lambda: [path], args.agents)
-            except KeyboardInterrupt:
-                print("\nStopped.")
+            elif overseer:
+                overseer.stopped.wait()
+        except KeyboardInterrupt:
+            print("\nStopped.")
+        finally:
+            if overseer:
+                overseer.stop()
         return
     server = start_server(path, args.host, args.port, remember=state_file() if local else None)
     if args.tailscale:
@@ -3170,6 +3230,15 @@ def cmd_serve(args):
     if agents_wanted(args):
         threading.Thread(target=agent_loop, args=(lambda: list(server.boards.values()), args.agents),
                          daemon=True).start()
+    if args.overseer:
+        boards = list(server.boards.values())
+        if not boards:
+            server.server_close()
+            raise KanvasError("--overseer needs a board: run it in a project")
+        server.overseer = start_overseer(path or boards[0])
+        # A plain kill must stop the sidecar too, through the finally below, or it keeps spending on the login.
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        print(f"Overseer chat: POST {base_url}api/overseer/chat, events at {base_url}api/overseer/stream")
     if not args.no_open:
         threading.Timer(0.4, webbrowser.open, (board_url,)).start()
     try:
@@ -3177,7 +3246,111 @@ def cmd_serve(args):
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
+        if server.overseer:
+            server.overseer.stop()
         server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# Overseer: `serve --overseer` runs the overseer/ sidecar and keeps it running
+# ---------------------------------------------------------------------------
+
+OVERSEER_SCRIPT = os.path.join(HERE, "overseer", "overseer.py")
+
+
+class Overseer:
+    """Runs the overseer sidecar with `uv run`, restarts it when it dies and resumes its conversation, and starts
+    a fresh conversation each day so its context stays small. The sidecar needs Python 3.10+ and the Agent SDK,
+    which is why it is a separate process and kanvas.py stays standard-library only."""
+
+    POLL = 5  # seconds between checks for a new day
+    RESTART = 10  # seconds before a sidecar that died starts again
+
+    def __init__(self, board, state, command=None, today=lambda: time.strftime("%Y-%m-%d"), out=None):
+        self.board, self.state, self.today, self.out = board, state, today, out or sys.stdout
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        self.command = command or (lambda port, resume: ["uv", "run", "--quiet", OVERSEER_SCRIPT, "--board", board,
+                                                         "--port", str(port)] + (["--resume", resume] if resume else []))
+        self.proc = None
+        self.stopped = threading.Event()
+
+    def log(self, text):
+        print(f"[{time.strftime('%H:%M:%S')}] overseer: {text}", file=self.out, flush=True)
+
+    def resume_id(self):
+        """Today's conversation, if the sidecar started one."""
+        try:
+            saved = json.loads(read_text_file(self.state))
+        except (OSError, ValueError):
+            return None
+        return saved.get("session") if isinstance(saved, dict) and saved.get("day") == self.today() else None
+
+    def start(self):
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while not self.stopped.is_set():
+            day = self.today()
+            env = dict(os.environ)
+            env.pop("ANTHROPIC_API_KEY", None)  # it runs on the human's Claude login, never on a stray key
+            try:
+                self.proc = subprocess.Popen(self.command(self.port, self.resume_id()), env=env, stdin=subprocess.DEVNULL,
+                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                             text=True, encoding="utf-8", errors="replace")
+            except OSError as e:
+                self.log(f"could not start: {e}")
+            else:
+                reader = threading.Thread(target=self.read, args=(self.proc, day), daemon=True)
+                reader.start()
+                while self.proc.poll() is None and not self.stopped.wait(self.POLL):
+                    if self.today() != day:
+                        self.log("new day, starting a fresh conversation")
+                        self.proc.terminate()
+                        break
+                code = self.proc.wait()
+                reader.join(5)  # its session is saved before the restart looks for it
+                if self.stopped.is_set():
+                    return
+                self.log(f"exited with code {code}, restarting in {self.RESTART}s")
+            self.stopped.wait(self.RESTART)
+
+    def read(self, proc, day):
+        """Echoes the sidecar's log and keeps the conversation it starts, to resume after a restart."""
+        with proc.stdout:
+            for line in proc.stdout:
+                print(f"overseer: {line.rstrip()}", file=self.out, flush=True)
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("kind") == "init" and event.get("session"):
+                    os.makedirs(os.path.dirname(self.state), exist_ok=True)
+                    with open(self.state, "w", encoding="utf-8") as f:
+                        json.dump({"session": event["session"], "day": day}, f)
+
+    def stop(self):
+        self.stopped.set()
+        proc = self.proc
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def start_overseer(board):
+    if not os.path.isfile(OVERSEER_SCRIPT):
+        raise KanvasError(f"--overseer needs a clone of Kanvas: {OVERSEER_SCRIPT} is missing")
+    if not shutil.which("uv"):
+        raise KanvasError("--overseer needs uv on PATH: https://docs.astral.sh/uv/")
+    overseer = Overseer(board, os.path.join(os.path.dirname(state_file()), "overseer.json"))
+    overseer.start()
+    overseer.log(f"for {board}, its own page at http://127.0.0.1:{overseer.port}/")
+    return overseer
 
 
 # ---------------------------------------------------------------------------
@@ -3857,6 +4030,9 @@ def build_parser():
     p.add_argument("--agents", type=int, nargs="?", const=3, default=0, metavar="N",
                    help="open a Rex pane with a Claude Code agent for each ready card that names its repo, "
                         "at most N at a time (default 3)")
+    p.add_argument("--overseer", action="store_true",
+                   help="run the overseer (needs a clone and uv) on this board, with its chat at /api/overseer/chat "
+                        "and /api/overseer/stream")
     p = add("close", cmd_close, "close this board without deleting its file; the last board stops Kanvas")
     p.add_argument("--port", type=int, default=DEFAULT_PORT,
                    help="look for Kanvas on this port and the next 19 (default: %(default)s)")
