@@ -5036,8 +5036,21 @@ class PrStatusLanderTests(TempBoard):
             return fake(argv)
 
         kanvas.lander_tick(self.path, run)
+        self.assertNotIn("DV-03", [t["id"] for t in self.board()["tasks"]])
         self.assertEqual(self.get("DV-02")["state"], "done")
         self.assertEqual(self.get("DV-02")["pr_status"]["state"], "merged")
+
+    def test_a_review_card_deleted_while_gh_runs_gets_no_note_and_the_rest_still_land(self):
+        fake = FakeRun(**{"gh pr view": pr_view(state="MERGED")})
+
+        def run(argv):
+            if argv[:3] == ["gh", "pr", "view"] and len(fake.calls) == 1:  # DV-03's read, after DV-02's
+                kanvas.mutate(self.path, lambda b: b["tasks"].remove(kanvas.find_task(b, "DV-02")))
+            return fake(argv)
+
+        kanvas.lander_tick(self.path, run)
+        self.assertNotIn("DV-02", [t["id"] for t in self.board()["tasks"]])
+        self.assertEqual(self.get("DV-03")["pr_status"]["state"], "merged")
 
     def test_a_failed_gh_read_keeps_the_last_status(self):
         kanvas.lander_tick(self.path, FakeRun(**{"gh pr view": pr_view()}))
