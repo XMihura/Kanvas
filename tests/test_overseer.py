@@ -119,6 +119,12 @@ class BoardEventTests(unittest.TestCase):
         self.assertEqual(gates.board_events(board(task("A-1", "todo")), new, me="overseer"), [])
         self.assertEqual(gates.board_events(board(task("A-1", "todo")), new), ["A-1 moved todo -> doing"])
 
+    def test_a_card_it_proposed_itself_does_not_wake_it(self):
+        mine = dict(task("A-2", "proposed"), by="overseer")
+        self.assertEqual(gates.board_events(board(), board(mine), me="overseer"), [])
+        self.assertEqual(gates.board_events(board(), board(dict(mine, by="agent")), me="overseer"),
+                         ["A-2 added as proposed"])
+
     def test_a_move_without_a_note_wakes_it_even_after_its_own_note(self):
         mine = {"by": "overseer", "text": "Started by the overseer"}
         old = board(task("A-1", "doing", [mine]))

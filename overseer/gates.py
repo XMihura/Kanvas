@@ -58,7 +58,7 @@ def needs_you(tool, inp, human_dm=None):
 
 def board_events(old, new, me=None):
     """What changed between two loads of the board, one line per change, for the overseer to react to.
-    A task that gained a note signed `me` changed by the overseer's own hand, so it does not wake it. The overseer
+    A task that gained a note signed `me`, or that `me` added, changed by the overseer's own hand, so it does not wake it. The overseer
     passes -m to every state change, so its own moves always carry a note."""
     before = {t["id"]: t for t in old.get("tasks", [])}
     after = {t["id"]: t for t in new.get("tasks", [])}
@@ -69,7 +69,8 @@ def board_events(old, new, me=None):
         if me and was and len(notes) > len(was.get("notes") or []) and notes[-1].get("by") == me:
             continue
         if was is None:
-            events.append(f"{id} added as {t['state']}")
+            if not (me and t.get("by") == me):
+                events.append(f"{id} added as {t['state']}")
             continue
         if was["state"] != t["state"]:
             events.append(f"{id} moved {was['state']} -> {t['state']}")
