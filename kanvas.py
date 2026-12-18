@@ -3340,6 +3340,7 @@ class Overseer:
                     failed += 1
                     if failed == 2:  # the conversation failed to come back twice: start a fresh one
                         self.forget()
+                        failed = 0
                 self.log(f"exited with code {code}, restarting in {delay}s")
             self.stopped.wait(delay)
             delay = min(delay * 2, 60)
@@ -3383,9 +3384,15 @@ def check_overseer():
         raise KanvasError("--overseer needs uv on PATH: https://docs.astral.sh/uv/")
 
 
+def overseer_state(board):
+    """Where the overseer of this board keeps today's conversation, one file per board."""
+    key = hashlib.sha256(os.path.abspath(board).encode("utf-8")).hexdigest()[:16]
+    return os.path.join(os.path.dirname(state_file()), f"overseer-{key}.json")
+
+
 def start_overseer(board):
     """Starts the overseer from `serve`, on the main thread."""
-    overseer = Overseer(board, os.path.join(os.path.dirname(state_file()), "overseer.json"))
+    overseer = Overseer(board, overseer_state(board))
     # A plain kill must stop the sidecar too, through serve's finally, or it keeps running on the login.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     overseer.start()

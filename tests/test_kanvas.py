@@ -5100,6 +5100,19 @@ class OverseerSupervisorTests(unittest.TestCase):
         delays = re.findall(r"restarting in ([0-9.]+)s", self.out.getvalue())
         self.assertEqual(delays[:2], ["0.05", "0.1"])
 
+    def test_a_conversation_that_keeps_failing_to_resume_is_dropped_each_time(self):
+        with open(os.path.join(self.dir, "overseer.json"), "w") as f:
+            json.dump({"session": "gone", "day": self.day, "board": os.path.join(self.dir, "kanvas.json")}, f)
+        ov = self.overseer(then="sys.exit(1) if '--resume' in sys.argv else (" + self.INIT + ", sys.exit(1))")
+        ov.start()
+        runs = self.started(6)
+        self.assertEqual([r[1:] for r in runs[:6]], [["gone"], ["gone"], [], ["S-2"], ["S-2"], []])
+
+    def test_each_board_keeps_its_own_conversation(self):
+        a, b = os.path.join(self.dir, "a", "kanvas.json"), os.path.join(self.dir, "b", "kanvas.json")
+        self.assertNotEqual(kanvas.overseer_state(a), kanvas.overseer_state(b))
+        self.assertEqual(kanvas.overseer_state(a), kanvas.overseer_state(a))
+
     def test_another_board_does_not_resume_this_conversation(self):
         with open(os.path.join(self.dir, "overseer.json"), "w") as f:
             json.dump({"session": "S-other", "day": self.day, "board": os.path.join(self.dir, "other", "kanvas.json")}, f)
