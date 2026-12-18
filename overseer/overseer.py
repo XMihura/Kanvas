@@ -75,7 +75,7 @@ def options(board_dir, budget, ask_rule=None, resume=None):
         cwd=board_dir,
         # The user's own settings: the same permission rules, auto mode, hooks, MCP servers and memory as a terminal.
         setting_sources=["user", "project", "local"],
-        # A lean toolset (gates.TOOLS, Slack and Jira only) is its boundary and keeps the cold start cheap.
+        # A lean toolset (gates.TOOLS, Slack and Jira the only MCP servers) keeps the cold start cheap; gates guard Bash.
         tools=gates.TOOLS,
         skills=["kanvas"],
         system_prompt={"type": "preset", "preset": "claude_code",
