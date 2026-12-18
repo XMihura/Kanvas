@@ -5040,10 +5040,10 @@ class OverseerProxyTests(ServerBase):
 class OverseerSupervisorTests(unittest.TestCase):
     """The sidecar restarts when it dies, resumes its conversation, and starts a fresh one each day."""
 
-    CHILD = ("import json, os, sys; "
-             "print(json.dumps({'kind': 'init', 'session': 'S-' + sys.argv[1], "
-             "'key': os.environ.get('ANTHROPIC_API_KEY')}), flush=True); "
-             "open(sys.argv[2], 'a').write(json.dumps(sys.argv[3:]) + chr(10)); {exit}")
+    # A fake sidecar: records its arguments, then runs `then`. INIT prints the event a started conversation gives.
+    CHILD = "import json, os, sys, time; open(sys.argv[2], 'a').write(json.dumps(sys.argv[3:]) + chr(10)); {then}"
+    INIT = ("print(json.dumps({'kind': 'init', 'session': 'S-' + sys.argv[1], "
+            "'key': os.environ.get('ANTHROPIC_API_KEY')}), flush=True)")
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="kanvas-overseer-")
@@ -5052,8 +5052,8 @@ class OverseerSupervisorTests(unittest.TestCase):
         self.day = "2026-12-18"
         self.out = io.StringIO()
 
-    def overseer(self, exit_code="sys.exit(1)", board="kanvas.json"):
-        child = self.CHILD.replace("{exit}", exit_code)
+    def overseer(self, then=INIT + "; sys.exit(1)", board="kanvas.json"):
+        child = self.CHILD.replace("{then}", then)
         runs = self.runs
         n = iter(range(100))
         ov = kanvas.Overseer(os.path.join(self.dir, board), os.path.join(self.dir, "overseer.json"),
@@ -5086,22 +5086,29 @@ class OverseerSupervisorTests(unittest.TestCase):
         # A conversation the CLI no longer knows must not keep the sidecar down all day.
         with open(os.path.join(self.dir, "overseer.json"), "w") as f:
             json.dump({"session": "gone", "day": self.day, "board": os.path.join(self.dir, "kanvas.json")}, f)
-        ov = self.overseer(exit_code="sys.exit(1) if '--resume' in sys.argv else __import__('time').sleep(30)")
+        ov = self.overseer(then="sys.exit(1) if '--resume' in sys.argv else time.sleep(30)")
         ov.QUICK = 30
         ov.start()
-        runs = self.started(2)
-        self.assertEqual(runs[0], ["--resume", "gone"])
-        self.assertNotIn("--resume", runs[1])
+        runs = self.started(3)
+        self.assertEqual(runs[:2], [["--resume", "gone"], ["--resume", "gone"]])  # one failure may be a blip
+        self.assertNotIn("--resume", runs[2])
+
+    def test_a_sidecar_that_keeps_dying_at_once_waits_longer_each_time(self):
+        ov = self.overseer()
+        ov.start()
+        self.started(3)
+        delays = re.findall(r"restarting in ([0-9.]+)s", self.out.getvalue())
+        self.assertEqual(delays[:2], ["0.05", "0.1"])
 
     def test_another_board_does_not_resume_this_conversation(self):
         with open(os.path.join(self.dir, "overseer.json"), "w") as f:
             json.dump({"session": "S-other", "day": self.day, "board": os.path.join(self.dir, "other", "kanvas.json")}, f)
-        ov = self.overseer(exit_code="import time; time.sleep(30)")
+        ov = self.overseer(then=self.INIT + "; time.sleep(30)")
         ov.start()
         self.assertEqual(self.started(1)[0], [])
 
     def test_a_new_day_starts_a_fresh_conversation(self):
-        ov = self.overseer(exit_code="import time; time.sleep(30)")
+        ov = self.overseer(then=self.INIT + "; time.sleep(30)")
         ov.start()
         self.started(1)
         deadline = time.monotonic() + 5
@@ -5113,7 +5120,7 @@ class OverseerSupervisorTests(unittest.TestCase):
 
     def test_the_sidecar_runs_without_an_api_key(self):
         with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-stray"}):
-            ov = self.overseer(exit_code="import time; time.sleep(30)")
+            ov = self.overseer(then=self.INIT + "; time.sleep(30)")
             ov.start()
             self.started(1)
         deadline = time.monotonic() + 5
@@ -5123,7 +5130,7 @@ class OverseerSupervisorTests(unittest.TestCase):
         self.assertNotIn("sk-stray", self.out.getvalue())
 
     def test_stop_ends_the_sidecar(self):
-        ov = self.overseer(exit_code="import time; time.sleep(30)")
+        ov = self.overseer(then=self.INIT + "; time.sleep(30)")
         ov.start()
         self.started(1)
         proc = ov.proc

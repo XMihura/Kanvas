@@ -3304,7 +3304,7 @@ class Overseer:
         threading.Thread(target=self.run, daemon=True).start()
 
     def run(self):
-        delay = self.RESTART
+        delay, failed = self.RESTART, 0
         while not self.stopped.is_set():
             day, resume, began = self.today(), self.resume_id(), time.monotonic()
             env = dict(os.environ)
@@ -3317,25 +3317,32 @@ class Overseer:
                                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                                         text=True, encoding="utf-8", errors="replace")
                 except OSError as e:
-                    self.log(f"could not start: {e}")
+                    self.log(f"could not start: {e}, trying again in {delay}s")
                     proc = None
             if proc:
                 reader = threading.Thread(target=self.read, args=(proc, day), daemon=True)
                 reader.start()
+                new_day = False
                 while proc.poll() is None and not self.stopped.wait(self.POLL):
                     if self.today() != day:
                         self.log("new day, starting a fresh conversation")
                         self.end(proc)
+                        new_day = True
                 code = proc.wait()
                 reader.join(5)  # its session is saved before the restart looks for it
                 if self.stopped.is_set():
                     return
-                quick = time.monotonic() - began < self.QUICK
-                if quick and resume:
-                    self.forget()  # the conversation could not be resumed: start a fresh one
-                delay = min(delay * 2, 60) if quick else self.RESTART
+                if new_day:
+                    continue
+                if time.monotonic() - began >= self.QUICK:
+                    delay, failed = self.RESTART, 0
+                elif resume:
+                    failed += 1
+                    if failed == 2:  # the conversation failed to come back twice: start a fresh one
+                        self.forget()
                 self.log(f"exited with code {code}, restarting in {delay}s")
             self.stopped.wait(delay)
+            delay = min(delay * 2, 60)
 
     def read(self, proc, day):
         """Echoes the sidecar's log and keeps the conversation it starts, to resume after a restart."""
