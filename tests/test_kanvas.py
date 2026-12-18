@@ -191,6 +191,7 @@ class FormatTests(unittest.TestCase):
         board["tasks"][1]["extra"] = {"nested": [1, 2.5, None, True]}
         board["tasks"][2]["yolo"] = True
         board["tasks"][3]["yolo"] = False
+        board["tasks"][4]["pr_status"] = {"state": "open", "ci": "pending", "greptile": 4, "review": "waiting"}
         board["tasks"][3]["notes"] = [
             {"text": "Edited", "edited": "2026-10-21T10:16:00Z", "by": "human", "at": "2026-10-19T08:00:00Z"},
             {"at": "2026-10-19T09:00:00Z", "by": "codex", "text": "Not edited", "edited": ""},
@@ -1217,6 +1218,37 @@ class TaskLinkTests(unittest.TestCase):
         self.assertEqual(self.links({"pr": 5, "jira": ["x"]}), [])
         self.assertEqual(self.links({}), [])
 
+    def test_the_pr_chip_carries_the_lander_status_as_marks_and_a_spoken_summary(self):
+        status = {"state": "draft", "ci": "failed", "greptile": 3, "review": "approved"}
+        [pr] = self.links({"pr": "https://github.com/o/r/pull/9", "pr_status": status})
+        self.assertEqual(pr["href"], "https://github.com/o/r/pull/9")
+        self.assertEqual(pr["marks"], [
+            {"kind": "state", "value": "draft", "text": "Draft"},
+            {"kind": "ci", "value": "failed", "icon": "x"},
+            {"kind": "greptile", "value": "3", "icon": "spark", "text": "3/5"},
+            {"kind": "review", "value": "approved", "icon": "approved", "text": "Approved"},
+        ])
+        self.assertEqual(pr["summary"], "Draft, CI failed, Greptile 3/5, approved")
+
+    def test_an_open_pr_waiting_for_review_with_pending_ci_and_no_score(self):
+        [pr] = self.links({"pr": "https://github.com/o/r/pull/9", "pr_status": {"state": "open", "ci": "pending", "review": "waiting"}})
+        self.assertEqual(pr["marks"], [{"kind": "state", "value": "open", "text": "Open"},
+                                       {"kind": "ci", "value": "pending", "icon": "dot"}])
+        self.assertEqual(pr["summary"], "Open, CI running, waiting for review")
+
+    def test_a_merged_or_closed_pr_is_not_said_to_wait_for_review(self):
+        for state, said in (("merged", "Merged"), ("closed", "Closed")):
+            with self.subTest(state=state):
+                [pr] = self.links({"pr": "https://github.com/o/r/pull/9", "pr_status": {"state": state, "review": "waiting"}})
+                self.assertEqual(pr["summary"], said)
+
+    def test_odd_status_values_from_a_hand_edit_show_nothing(self):
+        odd = {"state": "<b>x</b>", "ci": "maybe", "greptile": "5", "review": 1}
+        for status in (odd, {"greptile": 9}, {"greptile": 2.5}, "open", ["open"]):
+            with self.subTest(status=status):
+                [pr] = self.links({"pr": "https://github.com/o/r/pull/9", "pr_status": status})
+                self.assertNotIn("marks", pr)
+
 
 class CardLabelTests(unittest.TestCase):
     def test_a_card_is_named_by_its_id_title_state_and_who_its_foot_shows(self):
@@ -1582,6 +1614,22 @@ class LinkTests(TempBoard):
         self.assertEqual(self.board()["jira_site"], "https://example.atlassian.net")
         self.run_cli("link", "DV-02", "--jira", "PE-1")
         self.assertIn("Jira:   PE-1  https://example.atlassian.net/browse/PE-1", self.run_cli("show", "DV-02")[1])
+
+    def test_changing_or_clearing_the_pr_drops_the_old_pr_status(self):
+        for value in ("https://github.com/o/r/pull/8", ""):
+            with self.subTest(value=value):
+                board = self.board()
+                kanvas.find_task(board, "DV-02").update(pr=self.PR, pr_status={"state": "merged", "review": "approved"})
+                write_board(self.path, board)
+                self.run_cli("link", "DV-02", "--pr", value)
+                self.assertNotIn("pr_status", self.get("DV-02"))
+
+    def test_linking_only_jira_keeps_the_pr_status(self):
+        board = self.board()
+        kanvas.find_task(board, "DV-02").update(pr=self.PR, pr_status={"state": "open", "review": "waiting"})
+        write_board(self.path, board)
+        self.run_cli("link", "DV-02", "--jira", "PE-1")
+        self.assertEqual(self.get("DV-02")["pr_status"], {"state": "open", "review": "waiting"})
 
     def test_an_empty_value_clears_a_link(self):
         self.run_cli("link", "DV-02", "--pr", self.PR, "--jira", "PE-1")
@@ -4901,12 +4949,115 @@ class LanderTests(TempBoard):
 
     def test_cards_without_a_pr_or_outside_review_are_left_alone(self):
         board = self.board()
-        board["tasks"] += [task("DV-03", "review", "DV"), task("DV-04", "doing", "DV", pr=PR)]
+        board["tasks"] += [task("DV-03", "review", "DV"), task("DV-04", "todo", "DV", pr=PR)]
         kanvas.find_task(board, "DV-02")["state"] = "done"
         write_board(self.path, board)
         run = FakeRun(**{"gh pr view": pr_view(state="MERGED")})
         self.tick(run)
         self.assertEqual(run.called("gh"), [])
+
+
+class PrStatusTests(unittest.TestCase):
+    """The PR status the lander stores on a card, read from `gh pr view --json`."""
+
+    def status(self, **over):
+        return kanvas.pr_status(json.loads(pr_view(**over)[1]))
+
+    def test_an_open_pr_with_green_ci_and_a_greptile_score(self):
+        self.assertEqual(self.status(), {"state": "open", "ci": "passed", "greptile": 4, "review": "waiting"})
+
+    def test_state_draft_merged_and_closed(self):
+        self.assertEqual(self.status(isDraft=True)["state"], "draft")
+        self.assertEqual(self.status(state="MERGED")["state"], "merged")
+        self.assertEqual(self.status(state="CLOSED")["state"], "closed")
+
+    def test_ci_failed_pending_and_no_checks_at_all(self):
+        self.assertEqual(self.status(statusCheckRollup=[{"conclusion": "FAILURE"}])["ci"], "failed")
+        self.assertEqual(self.status(statusCheckRollup=[{"status": "IN_PROGRESS", "conclusion": ""}])["ci"], "pending")
+        self.assertNotIn("ci", self.status(statusCheckRollup=[]))
+
+    def test_review_decision_and_no_greptile_score_yet(self):
+        self.assertEqual(self.status(reviewDecision="APPROVED")["review"], "approved")
+        self.assertEqual(self.status(reviewDecision="CHANGES_REQUESTED")["review"], "changes")
+        self.assertEqual(self.status(reviewDecision="")["review"], "waiting")
+        self.assertNotIn("greptile", self.status(comments=[]))
+
+
+class PrStatusLanderTests(TempBoard):
+    """The lander keeps `pr_status` on Doing and Review cards with a PR, and writes the board only when it changes."""
+
+    def initial_board(self):
+        return {"kanvas": 1, "title": "Test", "groups": [{"id": "DV", "name": "Development"}],
+                "tasks": [task("DV-02", "review", "DV", pr=PR), task("DV-03", "doing", "DV", pr=PR),
+                          task("DV-04", "done", "DV", pr=PR, pr_status={"state": "open"})]}
+
+    def test_review_and_doing_cards_get_the_status_and_done_cards_keep_theirs(self):
+        kanvas.lander_tick(self.path, FakeRun(**{"gh pr view": pr_view(isDraft=True)}))
+        want = {"state": "draft", "ci": "passed", "greptile": 4, "review": "waiting"}
+        self.assertEqual(self.get("DV-02")["pr_status"], want)
+        self.assertEqual(self.get("DV-03")["pr_status"], want)
+        self.assertEqual(self.get("DV-04")["pr_status"], {"state": "open"})
+        self.assertIn("OK:", self.run_cli("check")[1])
+
+    def test_a_doing_card_gets_no_queue_label_fixer_post_question_or_done(self):
+        failing = [{"conclusion": "FAILURE"}]
+        for over in ({"reviewDecision": "APPROVED"}, {"statusCheckRollup": failing}, {"state": "MERGED"}, {}):
+            with self.subTest(over=over):
+                board = self.board()
+                kanvas.find_task(board, "DV-02")["state"] = "done"
+                write_board(self.path, board)
+                run = FakeRun(**{"gh pr view": pr_view(**over)})
+                kanvas.lander_tick(self.path, run)
+                t = self.get("DV-03")
+                self.assertEqual((t["state"], t.get("notes", [])), ("doing", []))
+                self.assertEqual(run.called("gh", "pr", "edit"), [])
+                self.assertEqual(run.called("rex"), [])
+
+    def test_the_board_is_written_only_when_a_status_changes(self):
+        board = self.board()
+        kanvas.find_task(board, "DV-02")["state"] = "done"
+        write_board(self.path, board)
+        run = FakeRun(**{"gh pr view": pr_view()})
+        with mock.patch.object(kanvas, "mutate", wraps=kanvas.mutate) as m:
+            kanvas.lander_tick(self.path, run)
+            kanvas.lander_tick(self.path, run)
+            self.assertEqual(m.call_count, 1)
+            run.answers[("gh", "pr", "view")] = pr_view(reviewDecision="APPROVED")
+            kanvas.lander_tick(self.path, run)
+            self.assertEqual(m.call_count, 2)
+        self.assertEqual(self.get("DV-03")["pr_status"]["review"], "approved")
+
+    def test_a_card_deleted_while_gh_runs_does_not_lose_the_other_cards_updates(self):
+        fake = FakeRun(**{"gh pr view": pr_view(state="MERGED")})
+
+        def run(argv):
+            if argv[:3] == ["gh", "pr", "view"] and len(fake.calls) == 1:
+                kanvas.mutate(self.path, lambda b: b["tasks"].remove(kanvas.find_task(b, "DV-03")))
+            return fake(argv)
+
+        kanvas.lander_tick(self.path, run)
+        self.assertNotIn("DV-03", [t["id"] for t in self.board()["tasks"]])
+        self.assertEqual(self.get("DV-02")["state"], "done")
+        self.assertEqual(self.get("DV-02")["pr_status"]["state"], "merged")
+
+    def test_a_review_card_deleted_while_gh_runs_gets_no_note_and_the_rest_still_land(self):
+        fake = FakeRun(**{"gh pr view": pr_view(state="MERGED")})
+
+        def run(argv):
+            if argv[:3] == ["gh", "pr", "view"] and len(fake.calls) == 1:  # DV-03's read, after DV-02's
+                kanvas.mutate(self.path, lambda b: b["tasks"].remove(kanvas.find_task(b, "DV-02")))
+            return fake(argv)
+
+        kanvas.lander_tick(self.path, run)
+        self.assertNotIn("DV-02", [t["id"] for t in self.board()["tasks"]])
+        self.assertEqual(self.get("DV-03")["pr_status"]["state"], "merged")
+
+    def test_a_failed_gh_read_keeps_the_last_status(self):
+        kanvas.lander_tick(self.path, FakeRun(**{"gh pr view": pr_view()}))
+        kanvas.lander_tick(self.path, FakeRun(**{"gh pr view": (1, "error")}))
+        self.assertEqual(self.get("DV-03")["pr_status"]["state"], "open")
+
+
 class ManagerSkillTests(unittest.TestCase):
     """skill/manager/SKILL.md drives Tom's manager session through the CLI, so every command it names must parse."""
 

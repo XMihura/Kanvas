@@ -385,6 +385,19 @@ class BrowserSmokeTests(unittest.TestCase):
         self.assertIn("handover", self.page.js("document.querySelector('#panel').innerText").lower())
         self.assertEqual(self.page.logged(), [])
 
+    def test_the_pr_chip_shows_the_status_the_lander_stores_and_still_opens_the_pr(self):
+        self.cli("link", "BE-03", "--pr", "https://github.com/o/r/pull/42")
+        self.load()
+        status = {"state": "draft", "ci": "failed", "greptile": 3, "review": "approved"}
+        kanvas.mutate(self.path, lambda b: kanvas.find_task(b, "BE-03").update(pr_status=status))
+        chip = "document.querySelector('[data-id=\"BE-03\"] a.link-chip')"
+        self.until("the status on the chip", f"{chip}?.textContent === 'PR #42Draft3/5Approved'")
+        self.assertEqual(self.page.js(f"[{chip}.href, {chip}.getAttribute('aria-label'), {chip}.querySelectorAll('.pr-mark svg').length]"),
+                         ["https://github.com/o/r/pull/42", "PR #42: Draft, CI failed, Greptile 3/5, approved", 3])
+        self.open_task("BE-03")
+        self.until("the status in the panel", "document.querySelector('#panel a.link-chip .pr-mark.ci-failed') !== null")
+        self.assertEqual(self.page.logged(), [])
+
     def test_a_task_started_in_the_board_names_the_human_until_an_agent_takes_it_over(self):
         self.load()
         self.open_task("FE-04")

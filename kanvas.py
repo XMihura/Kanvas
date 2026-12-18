@@ -53,7 +53,7 @@ JIRA_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-\d+$")
 # Keys added after the first release go last: older versions write the keys they do not know after the ones they
 # know, so they write the same file.
 TASK_KEYS = ("id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before", "pr", "jira",
-             "handover")
+             "handover", "pr_status")
 REQUIRED_TASK_KEYS = ("id", "title", "state")
 GROUP_KEYS = ("id", "name")
 NOTE_KEYS = ("at", "by", "edited", "text")
@@ -1472,6 +1472,8 @@ def cmd_link(args):
         for k, v in (("pr", args.pr and pr), ("jira", args.jira and jira)):
             if v is not None:
                 t[k] = v  # canonical() drops an empty value, which clears the link
+        if args.pr is not None:
+            t.pop("pr_status", None)  # the lander reads the new PR on its next pass
         return t
 
     t = mutate(path, op)
@@ -3449,15 +3451,31 @@ def _post_answer(task):
     return answer.get(POST_QUESTION) if isinstance(answer, dict) else answer
 
 
-def _land(run, folder, task):
-    """What the lander does for one Review card with a PR. Returns (note, extra note fields) or None."""
+def _pr_view(run, task):
+    """The card's PR as `gh pr view --json` gives it, or None when gh fails."""
     code, out = run(["gh", "pr", "view", task["pr"], "--json", PR_FIELDS])
     try:
         pr = json.loads(out) if code == 0 else None
     except ValueError:
         pr = None
-    if not isinstance(pr, dict):
-        return None
+    return pr if isinstance(pr, dict) else None
+
+
+def pr_status(pr):
+    """The `pr_status` the board shows on a card's PR chip: state, CI, Greptile score and review decision."""
+    state = (pr.get("state") or "").lower()
+    status = {"state": "draft" if state == "open" and pr.get("isDraft") else state}
+    if pr.get("statusCheckRollup"):
+        status["ci"] = _checks(pr)
+    score, _ = _greptile(pr)
+    if score is not None:
+        status["greptile"] = score
+    status["review"] = {"APPROVED": "approved", "CHANGES_REQUESTED": "changes"}.get(pr.get("reviewDecision"), "waiting")
+    return status
+
+
+def _land(run, folder, task, pr):
+    """What the lander does for one Review card with a PR. Returns (note, extra note fields) or None."""
     url, sha = pr.get("url") or task["pr"], pr.get("headRefOid")
     if pr.get("state") == "MERGED":
         return f"Merged: {url}", {"done": True}
@@ -3518,26 +3536,42 @@ def _land(run, folder, task):
 
 
 def lander_tick(path, run=run_command):
-    """One pass of the PR lander over the Review cards with a PR on the board at `path`."""
+    """One pass of the PR lander over the Doing and Review cards with a PR on the board at `path`: every card's
+    `pr_status` follows its PR, and Review cards are landed. Writes the board only when something changed."""
     board = load_board(path)
     folder = os.path.dirname(os.path.abspath(path))
-    results = {}
+    results, statuses = {}, {}
     for t in board["tasks"]:
-        if t["state"] == "review" and t.get("pr"):
-            r = _land(run, folder, t)
-            if r:
-                results[t["id"]] = r
+        if t["state"] not in ("doing", "review") or not t.get("pr"):
+            continue
+        pr = _pr_view(run, t)
+        if pr is None:
+            continue
+        status = pr_status(pr)
+        if status != t.get("pr_status"):
+            statuses[t["id"]] = (t["pr"], status)
+        r = _land(run, folder, t, pr) if t["state"] == "review" else None
+        if r:
+            results[t["id"]] = r
 
     def op(b):
+        # A card deleted while gh ran is skipped, so the other cards' updates still land.
+        tasks = task_map(b)
+        for tid, (url, status) in statuses.items():
+            t = tasks.get(tid.upper())
+            if t and t.get("pr") == url:  # not relinked while gh ran
+                t["pr_status"] = status
         for tid, (text, extra) in results.items():
-            t = find_task(b, tid)
+            t = tasks.get(tid.upper())
+            if not t:
+                continue
             if extra.get("done") and t["state"] == "review":
                 t["state"] = "done"  # mutate makes the Jira ticket follow
             add_note(t, text, FACTORY)
             if extra.get("ask"):
                 t["notes"][-1]["ask"] = extra["ask"]
 
-    if results:
+    if results or statuses:
         mutate(path, op)
     return results
 
