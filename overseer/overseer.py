@@ -5,7 +5,8 @@
 """KV-10 spike: one long-lived Claude Agent SDK session that oversees a Kanvas board.
 
 Run:  uv run overseer/overseer.py [--board PATH] [--port 8788]
-Then open http://127.0.0.1:8788/ for the chat. Board changes wake the session; tool calls that are the
+Then open http://127.0.0.1:8788/ for the chat. Set OVERSEER_HUMAN_DM to the Slack channel id of your DM with
+the overseer: the one place it may post without asking; every other Slack send waits in Needs you. Board changes wake the session; tool calls that are the
 human's (see gates.py) are refused and land in Needs you instead.
 
 A sidecar, not part of kanvas.py: kanvas.py stays standard-library only, and the SDK needs Python 3.10+.

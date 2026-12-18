@@ -41,13 +41,15 @@ class NeedsYouGateTests(unittest.TestCase):
     def test_merging_or_force_pushing_waits_for_the_human(self):
         for cmd in ("gh pr merge 12 --squash", "gh -R org/repo pr merge 12", "gh api -X PUT repos/o/r/pulls/12/merge",
                     "git push --force origin main", "git -C ../wt push --force-with-lease origin kv-3",
-                    "git push -f origin kv-3", "git push origin +main"):
+                    "git push -f origin kv-3", "git push origin +main", "git push origin HEAD:+main",
+                    "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'"):
             self.assertIsNotNone(self.gated("Bash", command=cmd), cmd)
 
     def test_editing_the_board_file_by_hand_waits_for_the_human(self):
         self.assertIsNotNone(self.gated("Write", file_path="/x/kanvas.json"))
         for cmd in ("sed -i '' s/todo/done/ kanvas.json", "echo x > kanvas.json", "cp /tmp/b.json kanvas.json",
-                    "python3 -c \"open('kanvas.json','w')\""):
+                    "python3 -c \"open('kanvas.json','w')\"", "cp -f /tmp/b.json kanvas.json", "rm kanvas.json",
+                    "git checkout -- kanvas.json", "git restore kanvas.json"):
             self.assertIsNotNone(self.gated("Bash", command=cmd), cmd)
 
     def test_routine_factory_work_goes_ahead(self):

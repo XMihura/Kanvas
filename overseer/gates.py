@@ -10,11 +10,12 @@ import kanvas  # noqa: E402
 # Bash commands that stay the human's, whatever the permission rules allow.
 # shortcut: regexes are a best-effort guard against the overseer's own mistakes, not a sandbox; the build should
 # run it with a narrow toolset (KV-12) so these are a second line.
-BOARD = r"\S*kanvas\.json\b"
+BOARD = r"\S*kanvas\.json(?![\w.])"
 GATED_COMMANDS = [
-    (re.compile(r"\bgh\b.*\bpr\s+merge\b|/pulls/\d+/merge\b"), "merging a PR"),
-    (re.compile(r"\bgit\b.*\bpush\b.*(\s--force|\s-[a-zA-Z]*f[a-zA-Z]*(\s|$)|\s\+\S)"), "a force push"),
-    (re.compile(rf">\s*{BOARD}|\bsed\s+-i.*{BOARD}|\b(tee|mv)\b[^|;&]*{BOARD}|\bcp\s+\S+\s+{BOARD}"
+    (re.compile(r"\bgh\b.*\bpr\s+merge\b|/pulls/\d+/merge\b|\bmergePullRequest\b"), "merging a PR"),
+    (re.compile(r"\bgit\b.*\bpush\b.*(\s--force|\s-[a-zA-Z]*f[a-zA-Z]*(\s|$)|[\s:]\+\S)"), "a force push"),
+    (re.compile(rf">\s*{BOARD}|\bsed\s+-i.*{BOARD}|\b(tee|mv)\b[^|;&]*{BOARD}|\bcp\s+(-\S+\s+)*\S+\s+{BOARD}"
+                rf"|\b(rm|truncate)\b[^|;&]*{BOARD}|\bgit\s+(checkout|restore)\b[^|;&]*{BOARD}"
                 rf"|\b(python3?|perl|ruby|node)\b.*{BOARD}"), "editing the board file by hand"),
 ]
 SLACK_SENDS = ("slack_send_message", "slack_schedule_message")
