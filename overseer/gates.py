@@ -8,7 +8,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import kanvas  # noqa: E402
 
-# The overseer's whole toolset: it reads, runs kanvas, gh and rex through Bash, and edits no files.
+# The overseer's whole toolset: it reads, and runs kanvas, gh and rex through Bash. No file-edit tools, but Bash can
+# still write: GATED_COMMANDS below is what guards it.
 # ToolSearch keeps MCP schemas deferred; without it every schema loads on the first turn.
 TOOLS = ["Bash", "Read", "Grep", "Glob", "Skill", "ToolSearch"]
 # Slack and Jira (claude.ai connectors, matched by URL); every other MCP server stays out.
@@ -24,8 +25,8 @@ def settings(ask_rule=None):
 
 
 # Bash commands that stay the human's, whatever the permission rules allow.
-# shortcut: regexes are a best-effort guard against the overseer's own mistakes, not a sandbox; the narrow toolset
-# above is the boundary, these are a second line. Tokenise with shlex if they start to over-gate.
+# shortcut: regexes are a best-effort guard against the overseer's own mistakes, not a sandbox, and the only guard on
+# Bash; the toolset above bounds the other tools and MCP. Tokenise with shlex if they start to over-gate.
 BOARD = r"\S*kanvas\.json(?![\w.])"
 GATED_COMMANDS = [
     (re.compile(r"\bgh\b.*\bpr\s+merge\b|/pulls/\d+/merge\b|\bmergePullRequest\b"), "merging a PR"),

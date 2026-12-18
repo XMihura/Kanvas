@@ -4,7 +4,9 @@ Run with: python -m unittest discover -s tests -v"""
 import json
 import os
 import sys
+import types
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "overseer"))
@@ -62,13 +64,13 @@ class NeedsYouGateTests(unittest.TestCase):
 
 
 class ToolsetTests(unittest.TestCase):
-    """The narrow toolset is the overseer's real boundary; the Needs-you regexes are a second line."""
+    """The toolset bounds every tool but Bash, and MCP; the Needs-you regexes guard Bash."""
 
     def test_tool_search_stays_or_every_mcp_schema_loads_up_front(self):
-        # Without ToolSearch the first turn loaded every MCP schema: $1.14 instead of $0.30.
+        # Without ToolSearch the first turn loaded every MCP schema: $1.14 instead of $0.12.
         self.assertIn("ToolSearch", gates.TOOLS)
 
-    def test_it_cannot_edit_files(self):
+    def test_it_has_no_file_edit_tools(self):
         for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
             self.assertNotIn(tool, gates.TOOLS)
 
@@ -78,6 +80,23 @@ class ToolsetTests(unittest.TestCase):
                          ["https://*.atlassian.com/*", "https://*.slack.com/*"])
         self.assertEqual(s["permissions"], {"ask": ["Bash(date:*)"]})
         self.assertNotIn("permissions", json.loads(gates.settings()))
+
+    def test_the_session_gets_the_toolset_skill_and_allowlist(self):
+        # overseer.py needs the SDK (Python 3.10+, uv); a stand-in records the options it builds.
+        sdk = types.ModuleType("claude_agent_sdk")
+        for name in ("AssistantMessage", "ClaudeSDKClient", "PermissionResultDeny", "ResultMessage", "SystemMessage",
+                     "TextBlock", "ToolUseBlock"):
+            setattr(sdk, name, object)
+        sdk.HookMatcher = sdk.ClaudeAgentOptions = lambda **kw: kw
+        with mock.patch.dict(sys.modules, {"claude_agent_sdk": sdk}):
+            sys.modules.pop("overseer", None)
+            import overseer
+            o = overseer.options(ROOT, 1.0, ask_rule="Bash(date:*)", resume="s1")
+            sys.modules.pop("overseer", None)
+        self.assertEqual(o["tools"], gates.TOOLS)
+        self.assertEqual(o["skills"], ["kanvas"])
+        self.assertEqual(o["settings"], gates.settings("Bash(date:*)"))
+        self.assertEqual(o["resume"], "s1")
 
 
 class BoardEventTests(unittest.TestCase):

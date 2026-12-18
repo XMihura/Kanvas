@@ -59,10 +59,9 @@ Give Tom one short block:
 
 **Decide yourself**, when the card, the ticket and the code settle it:
 
-- Routine answers to an agent's question: which repo or base branch, a command, a convention the repo already follows. Record it with `kanvas note ID "..."` and tell the agent in its pane.
-- Starting an agent for a ready card, only while running agents stay under the cap (see Board status).
+- Routine answers to an agent's question: which repo or base branch, a command, a convention the repo already follows. Your `Decided:` note (below) is the answer and ends its wait; tell the agent in its pane with `rex block send`.
 - Closing an idle pane on a Done card: `rex block close <block>`.
-- Starting a fixer for a PR with failing CI, a conflict, a Greptile score below 4 or colleague comments, when the factory has not.
+- Agents and fixers: the factory starts them, under its cap, and you never start one by hand. When one did not start, fix what its note asks for if the card settles it (a missing `Repo:` line), or escalate.
 - Adding the `queue` label, which lands the PR, only when `gh pr view URL --json reviewDecision` says `APPROVED` and the lander has not added it: `gh pr edit URL --add-label queue`.
 
 **Escalate to Tom** with `kanvas note ID "Needs Tom: ..."` and a message in your Slack DM with him, then carry on with other cards (`kanvas ask ID "..."` works only on a card you are working on), for anything about:
