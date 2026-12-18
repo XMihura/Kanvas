@@ -68,29 +68,33 @@ async def ask_tom(tool, inp, context):
     return PermissionResultDeny(message="The human must approve this; it is in their Needs-you queue. Carry on with other work.")
 
 
-def options(board_dir, budget, settings=None, resume=None):
+def options(board_dir, budget, ask_rule=None, resume=None):
     with open(SKILL, encoding="utf-8") as f:
         skill = f.read()
     return ClaudeAgentOptions(
         cwd=board_dir,
         # The user's own settings: the same permission rules, auto mode, hooks, MCP servers and memory as a terminal.
         setting_sources=["user", "project", "local"],
+        # A lean toolset (gates.TOOLS, Slack and Jira only) is its boundary and keeps the cold start cheap.
+        tools=gates.TOOLS,
+        skills=["kanvas"],
         system_prompt={"type": "preset", "preset": "claude_code",
                        "append": "You are the Kanvas factory overseer, running unattended inside `kanvas serve`. "
                                  "Messages starting 'Board events:' come from the board, not from the human. "
-                                 "Pass -m to every kanvas state change, so your own moves don't wake you. "
+                                 "Pass -m to every kanvas state change and never pass --as: KANVAS_AGENT signs you "
+                                 "as overseer, so your own moves don't wake you. "
                                  "Follow the kanvas-manager skill below.\n\n" + skill},
         hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[gate_hook])]},
         can_use_tool=ask_tom,
-        settings=settings,
+        settings=gates.settings(ask_rule),
         env={"KANVAS_AGENT": ME},
         max_budget_usd=budget,
         resume=resume,
     )
 
 
-async def run_session(board_path, inbox, budget, settings=None, resume=None):
-    async with ClaudeSDKClient(options=options(os.path.dirname(board_path), budget, settings, resume)) as client:
+async def run_session(board_path, inbox, budget, ask_rule=None, resume=None):
+    async with ClaudeSDKClient(options=options(os.path.dirname(board_path), budget, ask_rule, resume)) as client:
         while True:
             text = await inbox.get()
             publish("input", text=text)
@@ -262,7 +266,7 @@ async def main():
     if args.say:
         await inbox.put(args.say)
     await asyncio.gather(run_session(board_path, inbox, args.budget,
-                                     json.dumps({"permissions": {"ask": [args.ask_rule]}}) if args.ask_rule else None,
+                                     args.ask_rule,
                                      args.resume), watch_board(board_path, inbox))
 
 

@@ -1,5 +1,6 @@
 """The overseer's pure parts, standard library only: the Needs-you gate and the board events that wake it."""
 
+import json
 import os
 import re
 import sys
@@ -7,9 +8,24 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import kanvas  # noqa: E402
 
+# The overseer's whole toolset: it reads, runs kanvas, gh and rex through Bash, and edits no files.
+# ToolSearch keeps MCP schemas deferred; without it every schema loads on the first turn.
+TOOLS = ["Bash", "Read", "Grep", "Glob", "Skill", "ToolSearch"]
+# Slack and Jira (claude.ai connectors, matched by URL); every other MCP server stays out.
+MCP_SERVER_URLS = ["https://*.slack.com/*", "https://*.atlassian.com/*"]
+
+
+def settings(ask_rule=None):
+    """The --settings JSON for the overseer's session: its MCP allowlist, plus a spike-only permissions.ask rule."""
+    s = {"allowedMcpServers": [{"serverUrl": u} for u in MCP_SERVER_URLS]}
+    if ask_rule:
+        s["permissions"] = {"ask": [ask_rule]}
+    return json.dumps(s)
+
+
 # Bash commands that stay the human's, whatever the permission rules allow.
-# shortcut: regexes are a best-effort guard against the overseer's own mistakes, not a sandbox; the build should
-# run it with a narrow toolset (KV-12) so these are a second line.
+# shortcut: regexes are a best-effort guard against the overseer's own mistakes, not a sandbox; the narrow toolset
+# above is the boundary, these are a second line. Tokenise with shlex if they start to over-gate.
 BOARD = r"\S*kanvas\.json(?![\w.])"
 GATED_COMMANDS = [
     (re.compile(r"\bgh\b.*\bpr\s+merge\b|/pulls/\d+/merge\b|\bmergePullRequest\b"), "merging a PR"),

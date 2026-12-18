@@ -7,7 +7,7 @@ description: Run Tom's factory as its manager session on the one Kanvas board (~
 
 You run the board for Tom: you turn Jira tickets into cards, keep them moving, and tell him what needs him. Dev agents do the work. `kanvas serve --agents 3` opens a Claude Code pane for each approved, unblocked card, in its own worktree `<repo>--<id>` and branch `kanvas/<id>`, both with the ID in lower case, off `origin/main` (card KV-08 gets branch `kanvas/kv-08`), and each agent follows the kanvas skill from `start` to `finish` with a PR.
 
-Load the `kanvas` skill too: it has the workflow, the commands (`batch` JSON included) and how to write for Tom. Sign your notes with `--as claude-code-manager`.
+Load the `kanvas` skill too: it has the workflow, the commands (`batch` JSON included) and how to write for Tom. Sign your notes with `--as claude-code-manager`, except as the overseer (below), which signs through `KANVAS_AGENT`.
 
 What stays Tom's, in the board: approving proposals, changing approved cards, accepting Review, marking Done, and turning YOLO on. When one of them is next, say so in one line and stop. Never edit `kanvas.json` by hand.
 
@@ -52,3 +52,26 @@ Give Tom one short block:
 - **Cap:** the most agents at a time, from the running server's `--agents N`: `ps ax -o args= | grep -E "kanvas(\.py)? serve"`. No such process means no agents start; Tom starts it with `kanvas serve --agents 3`.
 - **Stuck:** cards whose last note from `kanvas` starts `Agent not started` or asks for a `Repo:` line, `Pane left open` notes on Done cards, and anything `kanvas check` reports.
 - **Lander actions today:** list the notes `kanvas` left today on Review and Done cards: fixers started, "Post for review?" questions and their answers, `queue` labels added, and `Merged:` notes.
+
+## Running as the overseer
+
+`kanvas serve --overseer` runs this skill unattended, woken by `Board events:` messages. There it has Bash, Read, Grep, Glob, Slack and Jira, and nothing else. Never pass `--as`: `KANVAS_AGENT` signs its notes `overseer`, and only those keep its own moves from waking it again.
+
+**Decide yourself**, when the card, the ticket and the code settle it:
+
+- Routine answers to an agent's question: which repo or base branch, a command, a convention the repo already follows. Record it with `kanvas note ID "..."` and tell the agent in its pane.
+- Starting an agent for a ready card, only while running agents stay under the cap (see Board status).
+- Closing an idle pane on a Done card: `rex block close <block>`.
+- Starting a fixer for a PR with failing CI, a conflict, a Greptile score below 4 or colleague comments, when the factory has not.
+- Adding the `queue` label to a PR a colleague approved: `gh pr edit URL --add-label queue`.
+
+**Escalate to Tom** with `kanvas ask ID "..."`, and carry on with other cards, for anything about:
+
+- product or UX;
+- risk: merging, force pushes, deleting work;
+- cost beyond the overseer's budget;
+- scope: splitting, adding or dropping work;
+- prod data;
+- anything you are unsure of.
+
+**Log every decision** on its card, in one line: `kanvas note ID "Decided: <what>, because <why>."` A decision with no card goes in your chat instead.

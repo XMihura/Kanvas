@@ -1,6 +1,7 @@
 """Tests for the overseer spike's pure parts: which tool calls wait for the human, and which board changes wake it.
 Run with: python -m unittest discover -s tests -v"""
 
+import json
 import os
 import sys
 import unittest
@@ -58,6 +59,25 @@ class NeedsYouGateTests(unittest.TestCase):
                     "kanvas status > /tmp/o; cat kanvas.json", "cp kanvas.json /tmp/backup.json"):
             self.assertIsNone(self.gated("Bash", command=cmd), cmd)
         self.assertIsNone(self.gated("Read", file_path="/x/kanvas.json"))
+
+
+class ToolsetTests(unittest.TestCase):
+    """The narrow toolset is the overseer's real boundary; the Needs-you regexes are a second line."""
+
+    def test_tool_search_stays_or_every_mcp_schema_loads_up_front(self):
+        # Without ToolSearch the first turn loaded every MCP schema: $1.14 instead of $0.30.
+        self.assertIn("ToolSearch", gates.TOOLS)
+
+    def test_it_cannot_edit_files(self):
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            self.assertNotIn(tool, gates.TOOLS)
+
+    def test_only_slack_and_jira_connect_and_an_ask_rule_is_kept(self):
+        s = json.loads(gates.settings("Bash(date:*)"))
+        self.assertEqual(sorted(u["serverUrl"] for u in s["allowedMcpServers"]),
+                         ["https://*.atlassian.com/*", "https://*.slack.com/*"])
+        self.assertEqual(s["permissions"], {"ask": ["Bash(date:*)"]})
+        self.assertNotIn("permissions", json.loads(gates.settings()))
 
 
 class BoardEventTests(unittest.TestCase):
