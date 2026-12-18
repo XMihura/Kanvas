@@ -248,6 +248,8 @@ button.yolo-go, button.yolo-go:hover { border: 0; color: var(--yolo-ink); font-w
 .card-foot .who:has(.live) { min-width: 28px; }
 .card-foot .who > .agent { flex: none; }
 .card-foot .link-chips { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.card-foot .link-chip.pr { min-width: 0; overflow: hidden; } /* the PR marks clip before the Jira chip does */
+.card-foot .link-chip.jira { flex: none; }
 .card-foot .live { margin-right: 1px; }
 .link-chip { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; white-space: nowrap; color: var(--text); background: color-mix(in srgb, var(--muted) 14%, transparent); text-decoration: none; }
 a.link-chip:hover { text-decoration: underline; }
@@ -1122,7 +1124,7 @@ function prMarks(s) {
   if (own(PR_REVIEW, s.review)) {
     const [ic, text, spoken] = PR_REVIEW[s.review];
     if (ic) marks.push({ kind: "review", value: s.review, icon: ic, text });
-    said.push(spoken);
+    if (ic || (s.state !== "merged" && s.state !== "closed")) said.push(spoken); // a finished PR waits for no one
   }
   return marks.length ? { marks, summary: said.join(", ") } : {};
 }
@@ -2891,7 +2893,7 @@ function linkChips(t, cls = "link-chips") {
   const said = (l) => (l.summary ? `${l.label}: ${l.summary}` : null);
   return h("span", { class: cls }, links.map((l) => l.href
     ? h("a", { class: `link-chip ${l.kind}`, href: l.href, target: "_blank", rel: "noopener noreferrer", "aria-label": said(l), title: l.kind === "pr" ? `${said(l) ? said(l) + ". " : ""}Open the pull request: ${l.href}` : `Open ${l.label} in Jira`, onclick: stop, onpointerdown: stop }, ...body(l))
-    : h("span", { class: `link-chip ${l.kind}`, "aria-label": said(l), title: l.kind === "jira" ? "No Jira site set for this board: kanvas link --jira-site URL" : "Not an http(s) link" }, ...body(l))));
+    : h("span", { class: `link-chip ${l.kind}`, role: said(l) ? "img" : null, "aria-label": said(l), title: l.kind === "jira" ? "No Jira site set for this board: kanvas link --jira-site URL" : "Not an http(s) link" }, ...body(l))));
 }
 
 function cardFoot(t) {

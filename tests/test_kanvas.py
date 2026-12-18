@@ -1236,6 +1236,12 @@ class TaskLinkTests(unittest.TestCase):
                                        {"kind": "ci", "value": "pending", "icon": "dot"}])
         self.assertEqual(pr["summary"], "Open, CI running, waiting for review")
 
+    def test_a_merged_or_closed_pr_is_not_said_to_wait_for_review(self):
+        for state, said in (("merged", "Merged"), ("closed", "Closed")):
+            with self.subTest(state=state):
+                [pr] = self.links({"pr": "https://github.com/o/r/pull/9", "pr_status": {"state": state, "review": "waiting"}})
+                self.assertEqual(pr["summary"], said)
+
     def test_odd_status_values_from_a_hand_edit_show_nothing(self):
         odd = {"state": "<b>x</b>", "ci": "maybe", "greptile": "5", "review": 1}
         for status in (odd, {"greptile": 9}, {"greptile": 2.5}, "open", ["open"]):
@@ -4949,6 +4955,8 @@ class LanderTests(TempBoard):
         run = FakeRun(**{"gh pr view": pr_view(state="MERGED")})
         self.tick(run)
         self.assertEqual(run.called("gh"), [])
+
+
 class PrStatusTests(unittest.TestCase):
     """The PR status the lander stores on a card, read from `gh pr view --json`."""
 
@@ -5018,6 +5026,18 @@ class PrStatusLanderTests(TempBoard):
             kanvas.lander_tick(self.path, run)
             self.assertEqual(m.call_count, 2)
         self.assertEqual(self.get("DV-03")["pr_status"]["review"], "approved")
+
+    def test_a_card_deleted_while_gh_runs_does_not_lose_the_other_cards_updates(self):
+        fake = FakeRun(**{"gh pr view": pr_view(state="MERGED")})
+
+        def run(argv):
+            if argv[:3] == ["gh", "pr", "view"] and len(fake.calls) == 1:
+                kanvas.mutate(self.path, lambda b: b["tasks"].remove(kanvas.find_task(b, "DV-03")))
+            return fake(argv)
+
+        kanvas.lander_tick(self.path, run)
+        self.assertEqual(self.get("DV-02")["state"], "done")
+        self.assertEqual(self.get("DV-02")["pr_status"]["state"], "merged")
 
     def test_a_failed_gh_read_keeps_the_last_status(self):
         kanvas.lander_tick(self.path, FakeRun(**{"gh pr view": pr_view()}))

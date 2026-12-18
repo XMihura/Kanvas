@@ -3555,12 +3555,16 @@ def lander_tick(path, run=run_command):
             results[t["id"]] = r
 
     def op(b):
+        # A card deleted while gh ran is skipped, so the other cards' updates still land.
+        tasks = task_map(b)
         for tid, (url, status) in statuses.items():
-            t = find_task(b, tid)
-            if t.get("pr") == url:  # not relinked while gh ran
+            t = tasks.get(tid.upper())
+            if t and t.get("pr") == url:  # not relinked while gh ran
                 t["pr_status"] = status
         for tid, (text, extra) in results.items():
-            t = find_task(b, tid)
+            t = tasks.get(tid.upper())
+            if not t:
+                continue
             if extra.get("done") and t["state"] == "review":
                 t["state"] = "done"  # mutate makes the Jira ticket follow
             add_note(t, text, FACTORY)
