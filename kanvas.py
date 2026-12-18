@@ -2717,6 +2717,9 @@ class BoardHandler(BaseHTTPRequestHandler):
         overseer = self.server.main.overseer
         if overseer is None:
             return self._error(404, "The overseer is off; start Kanvas with `kanvas serve --overseer`")
+        # It is an agent with tools on this computer's login: phones and other devices must not steer or read it.
+        if not self._from_this_computer():
+            return self._error(403, "Only the computer running Kanvas can talk to the overseer")
         return overseer.port
 
     def _overseer_chat(self):
@@ -3160,6 +3163,8 @@ def cmd_serve(args):
                 raise
     if not os.path.isfile(HTML_FILE):
         raise KanvasError("kanvas.html is missing next to kanvas.py")
+    if args.overseer:
+        check_overseer()
     local = args.host in ("127.0.0.1", "localhost")
     if args.tailscale and not local:
         raise KanvasError("Use --tailscale or --host, not both: --tailscale serves on this computer and on its Tailscale address.")
@@ -3236,8 +3241,6 @@ def cmd_serve(args):
             server.server_close()
             raise KanvasError("--overseer needs a board: run it in a project")
         server.overseer = start_overseer(path or boards[0])
-        # A plain kill must stop the sidecar too, through the finally below, or it keeps spending on the login.
-        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         print(f"Overseer chat: POST {base_url}api/overseer/chat, events at {base_url}api/overseer/stream")
     if not args.no_open:
         threading.Timer(0.4, webbrowser.open, (board_url,)).start()
@@ -3264,7 +3267,8 @@ class Overseer:
     which is why it is a separate process and kanvas.py stays standard-library only."""
 
     POLL = 5  # seconds between checks for a new day
-    RESTART = 10  # seconds before a sidecar that died starts again
+    RESTART = 10  # seconds before a sidecar that died starts again, doubling while it keeps dying at once
+    QUICK = 30  # a sidecar that dies sooner than this failed to start
 
     def __init__(self, board, state, command=None, today=lambda: time.strftime("%Y-%m-%d"), out=None):
         self.board, self.state, self.today, self.out = board, state, today, out or sys.stdout
@@ -3275,6 +3279,7 @@ class Overseer:
                                                          "--port", str(port)] + (["--resume", resume] if resume else []))
         self.proc = None
         self.stopped = threading.Event()
+        self.lock = threading.Lock()  # so stop() never misses a sidecar being started
 
     def log(self, text):
         print(f"[{time.strftime('%H:%M:%S')}] overseer: {text}", file=self.out, flush=True)
@@ -3285,36 +3290,52 @@ class Overseer:
             saved = json.loads(read_text_file(self.state))
         except (OSError, ValueError):
             return None
-        return saved.get("session") if isinstance(saved, dict) and saved.get("day") == self.today() else None
+        if not isinstance(saved, dict) or saved.get("day") != self.today() or saved.get("board") != self.board:
+            return None
+        return saved.get("session")
+
+    def forget(self):
+        try:
+            os.remove(self.state)
+        except OSError:
+            pass
 
     def start(self):
         threading.Thread(target=self.run, daemon=True).start()
 
     def run(self):
+        delay = self.RESTART
         while not self.stopped.is_set():
-            day = self.today()
+            day, resume, began = self.today(), self.resume_id(), time.monotonic()
             env = dict(os.environ)
             env.pop("ANTHROPIC_API_KEY", None)  # it runs on the human's Claude login, never on a stray key
-            try:
-                self.proc = subprocess.Popen(self.command(self.port, self.resume_id()), env=env, stdin=subprocess.DEVNULL,
-                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                             text=True, encoding="utf-8", errors="replace")
-            except OSError as e:
-                self.log(f"could not start: {e}")
-            else:
-                reader = threading.Thread(target=self.read, args=(self.proc, day), daemon=True)
+            with self.lock:
+                if self.stopped.is_set():
+                    return
+                try:
+                    self.proc = proc = subprocess.Popen(self.command(self.port, resume), env=env, stdin=subprocess.DEVNULL,
+                                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                                        text=True, encoding="utf-8", errors="replace")
+                except OSError as e:
+                    self.log(f"could not start: {e}")
+                    proc = None
+            if proc:
+                reader = threading.Thread(target=self.read, args=(proc, day), daemon=True)
                 reader.start()
-                while self.proc.poll() is None and not self.stopped.wait(self.POLL):
+                while proc.poll() is None and not self.stopped.wait(self.POLL):
                     if self.today() != day:
                         self.log("new day, starting a fresh conversation")
-                        self.proc.terminate()
-                        break
-                code = self.proc.wait()
+                        self.end(proc)
+                code = proc.wait()
                 reader.join(5)  # its session is saved before the restart looks for it
                 if self.stopped.is_set():
                     return
-                self.log(f"exited with code {code}, restarting in {self.RESTART}s")
-            self.stopped.wait(self.RESTART)
+                quick = time.monotonic() - began < self.QUICK
+                if quick and resume:
+                    self.forget()  # the conversation could not be resumed: start a fresh one
+                delay = min(delay * 2, 60) if quick else self.RESTART
+                self.log(f"exited with code {code}, restarting in {delay}s")
+            self.stopped.wait(delay)
 
     def read(self, proc, day):
         """Echoes the sidecar's log and keeps the conversation it starts, to resume after a restart."""
@@ -3328,12 +3349,18 @@ class Overseer:
                 if isinstance(event, dict) and event.get("kind") == "init" and event.get("session"):
                     os.makedirs(os.path.dirname(self.state), exist_ok=True)
                     with open(self.state, "w", encoding="utf-8") as f:
-                        json.dump({"session": event["session"], "day": day}, f)
+                        json.dump({"session": event["session"], "day": day, "board": self.board}, f)
 
     def stop(self):
-        self.stopped.set()
-        proc = self.proc
-        if proc and proc.poll() is None:
+        with self.lock:
+            self.stopped.set()
+            proc = self.proc
+        if proc:
+            self.end(proc)
+
+    @staticmethod
+    def end(proc):
+        if proc.poll() is None:
             proc.terminate()
             try:
                 proc.wait(10)
@@ -3342,12 +3369,18 @@ class Overseer:
                 proc.wait()
 
 
-def start_overseer(board):
+def check_overseer():
     if not os.path.isfile(OVERSEER_SCRIPT):
         raise KanvasError(f"--overseer needs a clone of Kanvas: {OVERSEER_SCRIPT} is missing")
     if not shutil.which("uv"):
         raise KanvasError("--overseer needs uv on PATH: https://docs.astral.sh/uv/")
+
+
+def start_overseer(board):
+    """Starts the overseer from `serve`, on the main thread."""
     overseer = Overseer(board, os.path.join(os.path.dirname(state_file()), "overseer.json"))
+    # A plain kill must stop the sidecar too, through serve's finally, or it keeps running on the login.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     overseer.start()
     overseer.log(f"for {board}, its own page at http://127.0.0.1:{overseer.port}/")
     return overseer

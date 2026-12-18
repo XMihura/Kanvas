@@ -5017,6 +5017,13 @@ class OverseerProxyTests(ServerBase):
         self.assertEqual(r.fp.readline(), b'data: {"kind": "text", "text": "hi"}\n')
         self.assertLess(time.monotonic() - start, 1.5)
 
+    def test_only_this_computer_reaches_the_overseer(self):
+        # A phone, a tailnet peer or `tailscale serve` must not steer an agent that runs on this computer.
+        forwarded = {"Content-Type": "application/json", "X-Forwarded-For": "100.64.0.9"}
+        self.assertEqual(self.request("POST", "/api/overseer/chat", b'{"text": "hi"}', forwarded)[0], 403)
+        self.assertEqual(self.request("GET", "/api/overseer/stream", headers={"X-Forwarded-For": "100.64.0.9"})[0], 403)
+        self.assertEqual(self.got, [])
+
     def test_off_without_overseer(self):
         self.server.overseer = None
         self.assertEqual(self.request("POST", "/api/overseer/chat", b"{}", {"Content-Type": "application/json"})[0], 404)
@@ -5045,11 +5052,11 @@ class OverseerSupervisorTests(unittest.TestCase):
         self.day = "2026-12-18"
         self.out = io.StringIO()
 
-    def overseer(self, exit_code="sys.exit(1)"):
+    def overseer(self, exit_code="sys.exit(1)", board="kanvas.json"):
         child = self.CHILD.replace("{exit}", exit_code)
         runs = self.runs
         n = iter(range(100))
-        ov = kanvas.Overseer(os.path.join(self.dir, "kanvas.json"), os.path.join(self.dir, "overseer.json"),
+        ov = kanvas.Overseer(os.path.join(self.dir, board), os.path.join(self.dir, "overseer.json"),
                              command=lambda port, resume: [sys.executable, "-c", child, str(next(n)), runs]
                              + (["--resume", resume] if resume else []),
                              today=lambda: self.day, out=self.out)
@@ -5069,11 +5076,29 @@ class OverseerSupervisorTests(unittest.TestCase):
 
     def test_a_sidecar_that_dies_restarts_and_resumes_its_conversation(self):
         ov = self.overseer()
+        ov.QUICK = 0  # every exit counts as a crash after a long run, so the conversation carries on
         ov.start()
         runs = self.started(3)
-        self.assertEqual(runs[0], [])
-        self.assertIn(runs[1], (["--resume", "S-0"],))
+        self.assertEqual(runs[:3], [[], ["--resume", "S-0"], ["--resume", "S-1"]])
         self.assertIn("restarting", self.out.getvalue())
+
+    def test_a_resumed_sidecar_that_fails_at_once_starts_fresh(self):
+        # A conversation the CLI no longer knows must not keep the sidecar down all day.
+        with open(os.path.join(self.dir, "overseer.json"), "w") as f:
+            json.dump({"session": "gone", "day": self.day, "board": os.path.join(self.dir, "kanvas.json")}, f)
+        ov = self.overseer(exit_code="sys.exit(1) if '--resume' in sys.argv else __import__('time').sleep(30)")
+        ov.QUICK = 30
+        ov.start()
+        runs = self.started(2)
+        self.assertEqual(runs[0], ["--resume", "gone"])
+        self.assertNotIn("--resume", runs[1])
+
+    def test_another_board_does_not_resume_this_conversation(self):
+        with open(os.path.join(self.dir, "overseer.json"), "w") as f:
+            json.dump({"session": "S-other", "day": self.day, "board": os.path.join(self.dir, "other", "kanvas.json")}, f)
+        ov = self.overseer(exit_code="import time; time.sleep(30)")
+        ov.start()
+        self.assertEqual(self.started(1)[0], [])
 
     def test_a_new_day_starts_a_fresh_conversation(self):
         ov = self.overseer(exit_code="import time; time.sleep(30)")

@@ -10,7 +10,7 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 | `kanvas.html` | The whole browser board in one file: CSS, markup and JavaScript, no build step |
 | `skill/SKILL.md` | Agent skill that `init` installs into projects |
 | `skill/manager/SKILL.md` | `kanvas-manager`, a user-level skill for one manager session that runs the board: Jira ticket to cards, what needs the human, factory status. Not in the package and `init` does not install it; link it from a clone: `ln -sfn "$PWD/skill/manager" ~/.claude/skills/kanvas-manager` |
-| `overseer/` | KV-10 spike: `overseer.py`, a Claude Agent SDK sidecar (Python 3.10+, run with `uv run`) that oversees a board, and `gates.py`, its standard-library Needs-you gate and board events, tested by `tests/test_overseer.py`. `kanvas serve --overseer` runs it (class `Overseer` in `kanvas.py`) and passes `/api/overseer/chat` and `/api/overseer/stream` through. Not in the package |
+| `overseer/` | KV-10 spike: `overseer.py`, a Claude Agent SDK sidecar (Python 3.10+, run with `uv run`) that oversees a board, and `gates.py`, its standard-library Needs-you gate and board events, tested by `tests/test_overseer.py`. `kanvas serve --overseer` runs it (class `Overseer` in `kanvas.py`) and, when that `serve` starts Kanvas, passes `/api/overseer/chat` and `/api/overseer/stream` through to it for this computer only. Not in the package |
 | `examples/sample.json` | Demo board, also used by the tests |
 | `examples/drone.json` | The board in the README, its screenshots and the skill's examples |
 | `tests/test_kanvas.py` | Test suite (`unittest`) |
