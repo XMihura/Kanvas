@@ -203,6 +203,9 @@ CLOSE_NOTE_EDITOR = f"{NOTE_EDITOR}.dispatchEvent(new KeyboardEvent('keydown', {
 TOASTS = "document.querySelector('#toasts').innerText"
 ADD_NOTE = "[...document.querySelectorAll('#panel .note-form button')].find((b) => b.textContent.includes('Add note')).click()"
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+NOW_CARD_VISIBLE = ("(() => { const p = document.querySelector('#panel'), n = document.querySelector('#panel .now');"
+                    " if (!n) return false; const pr = p.getBoundingClientRect(), nr = n.getBoundingClientRect();"
+                    " return nr.bottom > pr.top && nr.top < pr.bottom; })()")
 
 
 class BrowserSmokeTests(unittest.TestCase):
@@ -361,6 +364,39 @@ class BrowserSmokeTests(unittest.TestCase):
         self.until("the agent's note and start", "document.querySelector('#panel').innerText.includes('Agent note from the CLI')"
                                                  " && document.querySelector('[data-id=\"FE-04\"]').classList.contains('s-doing')",
                    timeout=5)
+        self.assertEqual(self.page.logged(), [])
+
+    def test_a_note_sent_from_the_bottom_brings_the_now_card_into_view(self):
+        for i in range(30):
+            self.cli("note", "BE-03", f"Earlier note {i}, long enough to fill the panel.")
+        self.load()
+        self.open_task("BE-03")
+        self.page.js("document.querySelector('#panel').scrollTop = document.querySelector('#panel').scrollHeight")
+        self.assertTrue(self.page.js("document.querySelector('#panel').scrollTop > 0"), "the panel should scroll")
+        note = "Sent from the bottom of the panel."
+        self.type_note(note)
+        self.wait_for("the note in kanvas.json", lambda: note in self.notes("BE-03"))
+        self.until("the now card in view", "(() => {"
+                   " const p = document.querySelector('#panel'), n = document.querySelector('#panel .now');"
+                   " if (!n) return false; const pr = p.getBoundingClientRect(), nr = n.getBoundingClientRect();"
+                   " return nr.bottom > pr.top && nr.top < pr.bottom; })()")
+        self.assertEqual(self.page.logged(), [])
+
+    def test_a_note_coming_in_brings_the_now_card_into_view(self):
+        for i in range(8):
+            self.cli("note", "BE-03", f"Earlier note {i}: " + "enough words to make the panel tall. " * 4)
+        self.load()
+        self.open_task("BE-03")
+        panel = "document.querySelector('#panel')"
+        self.until("the notes in the panel", "document.querySelectorAll('#panel .notes .note').length >= 8")
+        # The reader is at the bottom, by the note form, as they are when they send a note.
+        self.page.js(f"{panel}.scrollTop = {panel}.scrollHeight")
+        self.assertTrue(self.page.js(f"{panel}.scrollHeight > {panel}.clientHeight"))
+        self.assertFalse(self.page.js(NOW_CARD_VISIBLE))
+        note = "A note sent from the bottom of the panel."
+        self.type_note(note)
+        self.wait_for("the note in kanvas.json", lambda: note in self.notes("BE-03"))
+        self.until("the now card in view", NOW_CARD_VISIBLE)
         self.assertEqual(self.page.logged(), [])
 
     def test_a_task_started_in_the_board_names_the_human_until_an_agent_takes_it_over(self):
