@@ -560,7 +560,7 @@ dialog.dlg[open]:has(> form > .help) { display: flex; flex-direction: column; }
 .toast.go, .toast.go:hover { pointer-events: auto; cursor: pointer; border: 0; white-space: normal; text-align: left; background: var(--text); }
 .toast.go:hover { box-shadow: var(--shadow-lg), 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent); }
 .toast.error { background: #dc2626; color: #fff; }
-.toast.ask { box-shadow: var(--shadow-lg), 0 0 0 2px var(--accent); }
+.toast.ask, .toast.reply { box-shadow: var(--shadow-lg), 0 0 0 2px var(--accent); }
 .toast .badge { --c-on: color-mix(in srgb, var(--c) var(--toast-mix), var(--bg)); color: var(--c-on); background: color-mix(in srgb, var(--c) 30%, transparent); }
 .toast .agent { width: 18px; height: 18px; font-size: 10.5px; }
 .toast .cid { color: inherit; opacity: .7; }
@@ -2288,7 +2288,10 @@ function applyRemote(fresh) {
 
 const revised = (old, t) => old.state === "proposed" && t.state === "proposed" && ["title", "desc", "group", "deps"].some((k) => !sameJson(old[k], t[k]));
 const asked = (old, t) => !!openQuestion(t) && (!old || t.notes.length > old.notes.length);
-const moved = (old, t) => !old || old.state !== t.state || revised(old, t) || asked(old, t);
+// Agent notes added since the last poll: a reply answers a human note, so it gets its own toast.
+const addedNotes = (old, t) => !old ? [] : t.notes.slice(old.notes.length).filter((n) => String(n.by || "").toLowerCase() !== "human");
+const replied = (old, t) => addedNotes(old, t).length > 0;
+const moved = (old, t) => !old || old.state !== t.state || revised(old, t) || asked(old, t) || replied(old, t);
 
 // What agents did since the last poll, as toasts that lead to the task, and in the activity list of the inbox.
 // `where` is another board's { name, title }, or null for this one. The author is only known when the move added a note.
@@ -2296,34 +2299,44 @@ const ACTIVITY = { proposed: "proposed", doing: "started", review: "finished", d
 // A plan arrives as many proposals at once, so planning toasts only on the board it happens on.
 const PLANNING = new Set(["proposed", "revised", "withdrew"]);
 function announce(moves, withdrawn, where = null, b = board) {
-  const shown = moves.filter(([t, old]) => ACTIVITY[t.state] && !(t.state === "todo" && (!old || old.state !== "doing")));
   const name = where ? where.name : boardHere(), ix = indexOf(b);
-  let events = [
-    ...withdrawn.map((t) => ({ id: t.id, title: t.title, verb: "withdrew", state: null, by: null })),
-    ...shown.map(([t, old]) => {
-      const last = t.notes[t.notes.length - 1], by = last && t.notes.length > (old ? old.notes.length : 0) ? last.by : !old && t.by !== "human" ? t.by || null : null;
-      if (asked(old, t)) return { id: t.id, title: t.title, verb: "asks", state: "ask", by };
+  const events = withdrawn.map((t) => ({ id: t.id, title: t.title, verb: "withdrew", state: null, by: null }));
+  for (const [t, old] of moves) {
+    const last = t.notes[t.notes.length - 1], by = last && t.notes.length > (old ? old.notes.length : 0) ? last.by : !old && t.by !== "human" ? t.by || null : null;
+    if (old && replied(old, t) && !asked(old, t) && !revised(old, t) && old.state === t.state) {
+      const note = addedNotes(old, t).slice(-1)[0];
+      events.push({ id: t.id, title: t.title, verb: "replied", state: null, by: note.by || null });
+      continue;
+    }
+    if (!ACTIVITY[t.state] || (t.state === "todo" && (!old || old.state !== "doing"))) continue;
+    if (asked(old, t)) events.push({ id: t.id, title: t.title, verb: "asks", state: "ask", by });
+    else {
       const verb = old && revised(old, t) ? "revised" : !old && t.state === "proposed" ? "proposed" : ACTIVITY[t.state];
-      return { id: t.id, title: t.title, verb, state: vstateIn(ix, t), by };
-    }),
-  ];
-  if (where) events = events.filter((e) => !PLANNING.has(e.verb));
+      events.push({ id: t.id, title: t.title, verb, state: vstateIn(ix, t), by });
+    }
+  }
+  if (where) {
+    for (let i = events.length - 1; i >= 0; i--) if (PLANNING.has(events[i].verb)) events.splice(i, 1);
+  }
   if (!events.length) return;
   const there = () => where ? h("span", { class: "where" }, where.title || where.name) : null;
-  // Each question has a toast of its own, shown last so the others do not push it out, and it stays longer: the agent
-  // is stuck until the human replies.
-  const asks = events.filter((e) => e.verb === "asks"), rest = events.filter((e) => e.verb !== "asks");
+  // Questions and agent replies have a toast of their own, shown last so the others do not push them out, and they
+  // stay longer: a question blocks the agent and a reply may answer a note the human just left.
+  const asks = events.filter((e) => e.verb === "asks");
+  const replies = events.filter((e) => e.verb === "replied");
+  const rest = events.filter((e) => e.verb !== "asks" && e.verb !== "replied");
   if (rest.length > 3) toast([there(), h("span", { class: "msg" }, `${rest.length} tasks changed`)], "activity", 4200, where ? () => goTask(where.name) : null);
   else for (const e of rest) toast([there(), ...activityLine(e)], "activity", 4200, e.state ? () => goTask(name, e.id) : null);
+  for (const e of replies) toast([there(), ...activityLine(e)], "activity reply", 10000, () => goTask(name, e.id));
   for (const e of asks) toast([there(), ...activityLine(e)], "activity ask", 10000, () => goTask(name, e.id));
 }
 
 // "claude finished BE-02 Fetch forecasts [Review]", or "Finished BE-02 Fetch forecasts" when the author is unknown.
 // The verb comes before the title, which long titles cut short.
-const SAYS = { asks: "waits for your reply on" };
+const SAYS = { asks: "waits for your reply on", replied: "replied on" };
 function activityLine(e) {
   const task = [h("span", { class: "cid" }, e.id), " ", e.title];
-  const verb = e.verb === "withdrew" ? "Withdrawn" : e.verb === "asks" ? "Waiting for your reply:" : e.verb[0].toUpperCase() + e.verb.slice(1);
+  const verb = e.verb === "withdrew" ? "Withdrawn" : e.verb === "asks" ? "Waiting for your reply:" : e.verb === "replied" ? "Replied on" : e.verb[0].toUpperCase() + e.verb.slice(1);
   const words = e.by && e.verb !== "withdrew" ? [h("b", {}, e.by), ` ${SAYS[e.verb] || e.verb} `, task] : [h("b", {}, verb), " ", task];
   return [e.by ? agentMark(e.by) : null, h("span", { class: "msg" }, words), e.state ? h("span", { class: `badge s-${e.state}` }, LABEL[e.state]) : null];
 }
