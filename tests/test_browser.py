@@ -342,6 +342,22 @@ class BrowserSmokeTests(unittest.TestCase):
                               env=self.env, stdin=subprocess.DEVNULL, capture_output=True)
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
 
+    def test_an_agent_reply_gets_its_own_toast_and_opens_the_task(self):
+        self.load()
+        self.open_task("FE-04")
+        self.cli("note", "BE-03", "Agent reply while I read another task.")
+        self.until("the reply toast",
+                   f"{TOASTS}.includes('smoke-test replied on BE-03') && !!document.querySelector('#toasts .toast.reply.go')")
+        self.page.js("document.querySelector('#toasts .toast.reply').click()")
+        self.until("the task of the toast", "document.querySelector('#panel .cid')?.textContent === 'BE-03'")
+
+        self.page.js("document.querySelector('#toasts').replaceChildren()")
+        note = "A note of my own."
+        self.type_note(note)
+        self.wait_for("the note in kanvas.json", lambda: note in self.notes("BE-03"))
+        self.until("the note saved and no reply toast", f"{NOTE_BOX}.value === '' && !document.querySelector('#toasts .toast.reply')")
+        self.assertEqual(self.page.logged(), [])
+
     def test_a_task_opens_saves_a_note_and_shows_agent_changes(self):
         self.load()
         self.assertTrue(self.page.js("document.querySelector('#panel').hidden"))
