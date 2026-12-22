@@ -798,6 +798,127 @@ class BrowserSmokeTests(unittest.TestCase):
         self.assertEqual(self.notes("BE-03"), before + [note])
         self.assertEqual([e for e in self.page.logged() if not e.startswith("network: ")], [])
 
+    def test_live_progress_staleness_and_handoffs_in_board_and_panel(self):
+        def run_as(who, *args):
+            proc = subprocess.run([sys.executable, SCRIPT, "--board", self.path, *args, "--as", who],
+                                  env=self.env, stdin=subprocess.DEVNULL, capture_output=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+
+        # Backdate BE-03 (doing in sample.json) so it appears stale even with a fresh human note.
+        board = kanvas.load_board(self.path)
+        t = kanvas.find_task(board, "BE-03")
+        t["started"] = {"at": "2026-10-20T08:00:00Z", "by": "gemini"}
+        t["notes"] = [
+            {"at": "2026-10-20T08:00:00Z", "by": "gemini", "text": "Plan: build forecast cache"},
+            {"at": kanvas.now_iso(), "by": "human", "text": "Any update?"},
+        ]
+        with open(self.path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(kanvas.dumps(board))
+
+        self.load()
+        # Switch to Board view (kanban columns).
+        self.page.js("document.querySelectorAll('.seg button')[1].click()")
+        self.until("BE-03 shown as stale in Board view",
+                   "!!document.querySelector('#kanban .kcard[data-id=\"BE-03\"].is-stale') && "
+                   "document.querySelector('#kanban .kcard[data-id=\"BE-03\"] .card-status')?.innerText.includes('No update')")
+
+        # Live progress update from CLI clears stale immediately and shows the status line on the card.
+        run_as("gemini", "progress", "BE-03", "Running backtest H4 (2/4)")
+        self.until("live progress on card",
+                   "!document.querySelector('#kanban .kcard[data-id=\"BE-03\"].is-stale') && "
+                   "document.querySelector('#kanban .kcard[data-id=\"BE-03\"] .card-status')?.innerText.includes('Running backtest H4 (2/4)')")
+
+        # Blocked status highlights the card without spinning.
+        run_as("gemini", "progress", "BE-03", "--status", "blocked", "Waiting on market feed")
+        self.until("blocked status on card",
+                   "!!document.querySelector('#kanban .kcard[data-id=\"BE-03\"].is-blocked') && "
+                   "document.querySelector('#kanban .kcard[data-id=\"BE-03\"] .lpill.s-blocked')?.innerText.includes('Blocked')")
+
+        # Handoff switches the active agent on the card and records the handoff count; steps append to the trail.
+        run_as("gemini", "handoff", "BE-03", "--to", "opus", "-m", "Implement cache layer in worktree")
+        run_as("opus", "step", "BE-03", "Added LRU cache and 12 unit tests")
+        run_as("opus", "handoff", "BE-03", "--to", "astra", "-m", "Ready for independent review")
+        self.until("handoff reflected on card",
+                   "document.querySelector('#kanban .kcard[data-id=\"BE-03\"] .card-foot')?.innerText.includes('astra') && "
+                   "document.querySelector('#kanban .kcard[data-id=\"BE-03\"] .hcount')?.innerText.trim() === '2'")
+
+        # Open the task panel and verify the handoff chain, turns, steps, and live status.
+        self.page.js("document.querySelector('#kanban .kcard[data-id=\"BE-03\"]').click()")
+        self.until("agent activity section in panel",
+                   "document.querySelector('#panel .act-chain')?.innerText.includes('gemini') && "
+                   "document.querySelector('#panel .act-chain')?.innerText.includes('opus') && "
+                   "document.querySelector('#panel .act-chain')?.innerText.includes('astra') && "
+                   "document.querySelector('#panel .now-live')?.innerText.includes('Ready for independent review')")
+        # Expand all turns (completed turns collapse by default when > 2 spans) and verify opus's step.
+        self.page.js("document.querySelector('#panel .act-sec .section-head button')?.click()")
+        self.until("opus step visible after expand",
+                   "document.querySelector('#panel .act-turns')?.innerText.includes('Added LRU cache and 12 unit tests')")
+
+        # Browser save preserves canonical format byte-for-byte with workers + activity present.
+        self.type_note("Looks great, keep going.")
+        self.wait_for("human note saved", lambda: "Looks great, keep going." in self.notes("BE-03"))
+        raw = read(self.path)
+        self.assertEqual(raw, kanvas.dumps(kanvas.parse_board(raw)))
+
+        # Finish clears active workers but keeps Agent activity in review.
+        run_as("astra", "finish", "BE-03", "-m", "Reviewed and verified")
+        self.until("activity preserved in review",
+                   "!document.querySelector('#panel .now-live') && "
+                   "document.querySelector('#panel .act-chain')?.innerText.includes('astra') && "
+                   "document.querySelector('#panel .act-turns')?.innerText.includes('Added LRU cache and 12 unit tests')")
+        self.assertEqual(self.page.logged(), [])
+
+    def test_parallel_fan_out_staleness_escalation_and_fan_in_convergence(self):
+        def run_as(who, *args):
+            proc = subprocess.run([sys.executable, SCRIPT, "--board", self.path, *args, "--as", who],
+                                  env=self.env, stdin=subprocess.DEVNULL, capture_output=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+
+        self.load()
+        self.page.js("document.querySelectorAll('.seg button')[1].click()")
+        run_as("gemini", "handoff", "BE-03", "--to", "opus-api", "--parallel", "-m", "Build API layer")
+        run_as("gemini", "handoff", "BE-03", "--to", "opus-tests", "--parallel", "-m", "Write contract tests")
+        run_as("opus-api", "step", "BE-03", "Implemented /search endpoint")
+        run_as("opus-tests", "step", "BE-03", "Wrote 8 fixture cases")
+
+        self.until("3 active agents on Board card",
+                   "document.querySelector('#kanban .kcard[data-id=\"BE-03\"] .card-foot')?.innerText.includes('3 agents') && "
+                   "document.querySelector('#kanban .kcard[data-id=\"BE-03\"] .card-status')?.innerText.includes('2 active')")
+
+        # Backdate ONLY opus-tests by > 30m while opus-api is fresh -> card escalates to stale naming opus-tests!
+        board = kanvas.load_board(self.path)
+        for w in kanvas.find_task(board, "BE-03")["workers"]:
+            if w["by"] == "opus-tests":
+                w["at"] = "2026-10-20T08:00:00Z"
+        with open(self.path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(kanvas.dumps(board))
+
+        self.until("single stale subagent escalates card",
+                   "!!document.querySelector('#kanban .kcard[data-id=\"BE-03\"].is-stale') && "
+                   "document.querySelector('#kanban .kcard[data-id=\"BE-03\"] .card-status')?.innerText.includes('opus-tests')")
+
+        # Open panel: verify multi-worker list in nowCard and each subagent's own parallel span with its own step.
+        self.page.js("document.querySelector('#kanban .kcard[data-id=\"BE-03\"]').click()")
+        self.until("parallel workers and spans in panel",
+                   "document.querySelectorAll('#panel .now-worker').length === 3 && "
+                   "document.querySelector('#panel .now-worker.s-stale')?.innerText.includes('opus-tests') && "
+                   "document.querySelectorAll('#panel .act-turn.parallel').length === 2")
+
+        # Both subagents converge back into gemini (fan-in).
+        run_as("opus-api", "handoff", "BE-03", "--to", "gemini", "-m", "API ready")
+        run_as("opus-tests", "handoff", "BE-03", "--to", "gemini", "-m", "All 8 tests passing")
+        self.until("converged back to coordinator",
+                   "!document.querySelector('#kanban .kcard[data-id=\"BE-03\"].is-stale') && "
+                   "document.querySelector('#kanban .kcard[data-id=\"BE-03\"] .card-foot')?.innerText.includes('gemini') && "
+                   "document.querySelector('#panel .now-live')?.innerText.includes('All 8 tests passing')")
+
+        # Browser save stays canonical byte-for-byte.
+        self.type_note("Great parallel convergence.")
+        self.wait_for("human note saved", lambda: "Great parallel convergence." in self.notes("BE-03"))
+        raw = read(self.path)
+        self.assertEqual(raw, kanvas.dumps(kanvas.parse_board(raw)))
+        self.assertEqual(self.page.logged(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

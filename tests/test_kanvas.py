@@ -51,6 +51,8 @@ WRONG_TYPES = [
     (task("G-01", ["todo"]), "Task G-01: 'state' must be a string"),
     (task("G-01", group=["A"]), "Task G-01: 'group' must be a string or null"),
     (task("G-01", notes=[{"at": "x", "by": "h", "text": 5}]), "Task G-01: note 'text' must be a string"),
+    (task("G-01", workers=[{"at": "x", "by": "a", "text": 5}]), "Task G-01: worker 'text' must be a string"),
+    (task("G-01", activity=[{"at": "x", "by": "a", "kind": "step", "text": 5}]), "Task G-01: activity 'text' must be a string"),
 ]
 
 
@@ -193,6 +195,15 @@ class FormatTests(unittest.TestCase):
             {"text": "Edited", "edited": "2026-10-21T10:16:00Z", "by": "human", "at": "2026-10-19T08:00:00Z"},
             {"at": "2026-10-19T09:00:00Z", "by": "codex", "text": "Not edited", "edited": ""},
         ]
+        board["tasks"][2]["workers"] = [
+            {"text": "Running tests", "status": "working", "from": "gemini", "by": "opus", "at": "2026-10-21T10:18:00Z"},
+        ]
+        board["tasks"][2]["activity"] = [
+            {"text": "Implement feature", "mode": "parallel", "to": "opus", "kind": "handoff", "by": "gemini", "at": "2026-10-21T10:00:00Z"},
+            {"kind": "step", "by": "opus", "at": "2026-10-21T10:15:00Z", "text": "Added parser", "to": "", "mode": ""},
+        ]
+        board["tasks"][3]["workers"] = []
+        board["tasks"][3]["activity"] = []
         board["unknown"] = ["kept"]
         self.assert_writers_agree(json.dumps(board, ensure_ascii=False))
 
@@ -1264,6 +1275,170 @@ class WorkflowTests(TempBoard):
         self.run_cli("finish", "DV-02", "--as", "codex", "-m", "Parser done")
         self.assertEqual(self.get("DV-02")["started"], t["started"])
         self.assertIn("State:  review, started by codex", self.run_cli("show", "DV-02")[1])
+
+    def test_progress_updates_live_status_without_adding_notes(self):
+        self.assertIn("tasks in progress", self.fails("progress", "DV-02", "Checking"))
+        self.run_cli("start", "DV-02", "--as", "gemini", "-m", "Plan: build parser")
+        self.assertIn("Give a progress update", self.fails("progress", "DV-02", "--as", "gemini"))
+
+        _, out, _ = self.run_cli("progress", "DV-02", "--as", "gemini", "Running unit tests (2/4)")
+        self.assertIn("Updated DV-02 progress (gemini, working): Running unit tests (2/4)", out)
+        t = self.get("DV-02")
+        self.assertEqual(len(t["notes"]), 1)
+        self.assertEqual([(w["by"], w["status"], w["text"]) for w in t["workers"]],
+                         [("gemini", "working", "Running unit tests (2/4)")])
+
+        self.run_cli("progress", "DV-02", "--as", "gemini", "--status", "waiting", "Waiting for CI")
+        t = self.get("DV-02")
+        self.assertEqual((t["workers"][0]["status"], t["workers"][0]["text"]), ("waiting", "Waiting for CI"))
+        self.assertIn("Active: gemini (waiting", self.run_cli("show", "DV-02")[1])
+        self.assertIn("Now:    Waiting for CI", self.run_cli("show", "DV-02")[1])
+        self.assertIn("[waiting, Waiting for CI]", self.run_cli("status")[1])
+
+        # --ping refreshes the heartbeat and keeps previous text, status, and holder when --as is omitted.
+        prev_at = "2026-10-30T09:00:00Z"
+        board = self.board()
+        kanvas.find_task(board, "DV-02")["workers"][0]["at"] = prev_at
+        write_board(self.path, board)
+        self.run_cli("progress", "DV-02", "--ping")
+        t = self.get("DV-02")
+        self.assertNotEqual(t["workers"][0]["at"], prev_at)
+        self.assertEqual((t["workers"][0]["by"], t["workers"][0]["status"], t["workers"][0]["text"]),
+                         ("gemini", "waiting", "Waiting for CI"))
+
+        # Workers are cleared when pausing or finishing.
+        self.run_cli("pause", "DV-02", "--as", "gemini", "-m", "Stopping for now")
+        self.assertEqual(self.get("DV-02")["workers"], [])
+        self.assertNotIn("workers", json.loads(self.raw())["tasks"][1])
+        self.run_cli("start", "DV-02", "--as", "gemini")
+        self.run_cli("progress", "DV-02", "--as", "gemini", "Wrapping up")
+        self.run_cli("finish", "DV-02", "--as", "gemini", "-m", "Done and tested")
+        self.assertEqual(self.get("DV-02")["workers"], [])
+
+    def test_step_and_handoff_record_multi_agent_activity_trail(self):
+        self.assertIn("tasks in progress", self.fails("step", "DV-02", "Too early"))
+        self.assertIn("tasks in progress", self.fails("handoff", "DV-02", "--to", "opus"))
+        self.run_cli("start", "DV-02", "--as", "gemini", "-m", "Plan: delegate build and review")
+        self.assertIn("Step text is empty", self.fails("step", "DV-02", ""))
+        self.assertIn("recipient (--to) is empty", self.fails("handoff", "DV-02", "--to", "   "))
+
+        _, out, _ = self.run_cli("handoff", "DV-02", "--as", "gemini", "--to", "opus", "-m", "Implement in worktree")
+        self.assertIn("Handed off DV-02 (gemini -> opus)", out)
+        t = self.get("DV-02")
+        self.assertEqual(t["started"]["by"], "gemini")
+        self.assertEqual(kanvas.active_agent(t), "opus")
+        self.assertEqual([(w["by"], w["text"]) for w in t["workers"]], [("opus", "Implement in worktree")])
+        self.assertIn("[with opus, Implement in worktree]", self.run_cli("status")[1])
+
+        _, out, _ = self.run_cli("step", "DV-02", "--as", "opus", "Built parser and 14 tests")
+        self.assertIn("Recorded step on DV-02 (1 step)", out)
+        self.run_cli("handoff", "DV-02", "--as", "opus", "--to", "astra", "-m", "Ready for code review")
+        self.run_cli("step", "DV-02", "--as", "astra", "Reviewed diff; no blockers")
+        self.run_cli("handoff", "DV-02", "--as", "astra", "--to", "gemini", "-m", "Approved; ready to merge")
+        self.run_cli("finish", "DV-02", "--as", "gemini", "-m", "Merged and verified")
+
+        t = self.get("DV-02")
+        self.assertEqual(t["workers"], [])
+        self.assertEqual([(a["kind"], a["by"], a.get("to")) for a in t["activity"]], [
+            ("handoff", "gemini", "opus"),
+            ("step", "opus", None),
+            ("handoff", "opus", "astra"),
+            ("step", "astra", None),
+            ("handoff", "astra", "gemini"),
+        ])
+        shown = self.run_cli("show", "DV-02")[1]
+        self.assertIn("Activity:", shown)
+        self.assertIn("gemini -> opus:", shown)
+        self.assertIn("[step] opus:", shown)
+        self.assertIn("opus -> astra:", shown)
+        self.assertIn("astra -> gemini:", shown)
+
+    def test_parallel_fan_out_and_fan_in_convergence_with_per_worker_staleness(self):
+        self.run_cli("start", "DV-02", "--as", "gemini", "-m", "Plan: parallel research")
+        _, out, _ = self.run_cli("handoff", "DV-02", "--as", "gemini", "--to", "opus-fiscal", "--parallel", "-m", "Tax study")
+        self.assertIn("(parallel)", out)
+        self.run_cli("handoff", "DV-02", "--as", "gemini", "--to", "opus-backtest", "--parallel", "-m", "Monte Carlo sweep")
+
+        t = self.get("DV-02")
+        by_map = {w["by"]: w for w in t["workers"]}
+        self.assertEqual(set(by_map), {"gemini", "opus-fiscal", "opus-backtest"})
+        self.assertEqual(by_map["gemini"]["status"], "waiting")
+        self.assertEqual(by_map["gemini"]["text"], "Waiting on 2 subagents")
+        self.assertEqual(by_map["opus-fiscal"]["from"], "gemini")
+        self.assertEqual(by_map["opus-backtest"]["from"], "gemini")
+
+        # Parallel updates do not overwrite each other; bare --ping requires --as when multiple workers are active.
+        self.run_cli("progress", "DV-02", "--as", "opus-fiscal", "Computing CAGR (2/4)")
+        self.run_cli("step", "DV-02", "--as", "opus-backtest", "Loaded 10y price series")
+        self.assertIn("pass --as NAME", self.fails("progress", "DV-02", "--ping"))
+        by_map = {w["by"]: w for w in self.get("DV-02")["workers"]}
+        self.assertEqual(by_map["opus-fiscal"]["text"], "Computing CAGR (2/4)")
+        self.assertEqual(by_map["opus-backtest"]["text"], "Loaded 10y price series")
+
+        # Coordinator waiting 40m on two healthy subagents is NOT stale; a single stale subagent escalates immediately.
+        board = self.board()
+        task_obj = kanvas.find_task(board, "DV-02")
+        wmap = {w["by"]: w for w in task_obj["workers"]}
+        wmap["gemini"]["at"] = "2026-10-30T09:00:00Z"
+        wmap["opus-fiscal"]["at"] = "2026-10-30T09:39:00Z"
+        wmap["opus-backtest"]["at"] = "2026-10-30T09:38:00Z"
+        now_ts = kanvas.parse_iso("2026-10-30T09:40:00Z")
+        live = kanvas.task_liveness(task_obj, now_ts=now_ts)
+        self.assertEqual((live["kind"], live["stale_count"], live["active_count"]), ("active", 0, 2))
+
+        # Now only opus-backtest stalls for 35m while opus-fiscal is 1m fresh -> task escalates to stale naming opus-backtest!
+        wmap["opus-backtest"]["at"] = "2026-10-30T09:05:00Z"
+        live = kanvas.task_liveness(task_obj, now_ts=now_ts)
+        self.assertEqual((live["kind"], live["by"], live["stale_count"]), ("stale", "opus-backtest", 1))
+        write_board(self.path, board)
+        self.assertIn("no update: opus-backtest", self.run_cli("status")[1])
+        self.assertIn("Active: 3 agents", self.run_cli("show", "DV-02")[1])
+
+        # Partial fan-in: opus-fiscal returns -> gemini stays waiting on remaining 1 subagent.
+        self.run_cli("handoff", "DV-02", "--as", "opus-fiscal", "--to", "gemini", "-m", "Tax study complete")
+        by_map = {w["by"]: w for w in self.get("DV-02")["workers"]}
+        self.assertEqual(set(by_map), {"gemini", "opus-backtest"})
+        self.assertEqual(by_map["gemini"]["status"], "waiting")
+        self.assertIn("waiting on 1 subagent", by_map["gemini"]["text"])
+
+        # Final fan-in: opus-backtest returns -> gemini automatically resumes working!
+        self.run_cli("handoff", "DV-02", "--as", "opus-backtest", "--to", "gemini", "-m", "Sweep complete")
+        by_map = {w["by"]: w for w in self.get("DV-02")["workers"]}
+        self.assertEqual(set(by_map), {"gemini"})
+        self.assertEqual((by_map["gemini"]["status"], by_map["gemini"]["text"]), ("working", "Sweep complete"))
+        self.run_cli("finish", "DV-02", "--as", "gemini", "-m", "Synthesized both studies")
+        self.assertEqual(self.get("DV-02")["workers"], [])
+        self.assertIn("(parallel)", self.run_cli("show", "DV-02")[1])
+
+    def test_liveness_detects_quiet_and_stale_and_ignores_human_notes(self):
+        board = self.board()
+        t = kanvas.find_task(board, "DV-02")
+        t.update(
+            state="doing",
+            started={"at": "2026-10-30T09:00:00Z", "by": "gemini"},
+            notes=[
+                {"at": "2026-10-30T09:00:00Z", "by": "gemini", "text": "Plan: run study"},
+                {"at": "2026-10-30T09:50:00Z", "by": "human", "text": "Are you stuck?"},
+            ],
+        )
+        # 10m after agent activity -> active
+        t10 = kanvas.parse_iso("2026-10-30T09:10:00Z")
+        live = kanvas.task_liveness(t, now_ts=t10)
+        self.assertEqual((live["stale"], live["quiet"]), (False, False))
+        # 20m after agent activity -> quiet
+        t20 = kanvas.parse_iso("2026-10-30T09:20:00Z")
+        live = kanvas.task_liveness(t, now_ts=t20)
+        self.assertEqual((live["stale"], live["quiet"]), (False, True))
+        # 55m after agent activity (only 5m after human note!) -> STILL stale
+        t55 = kanvas.parse_iso("2026-10-30T09:55:00Z")
+        live = kanvas.task_liveness(t, now_ts=t55)
+        self.assertEqual((live["stale"], live["quiet"]), (True, False))
+        self.assertEqual(live["at"], "2026-10-30T09:00:00Z")
+
+        # Persisted stale board shows warning in `status` and `show`.
+        write_board(self.path, board)
+        self.assertIn("no update", self.run_cli("status")[1])
+        self.assertIn("no update for", self.run_cli("show", "DV-02")[1])
 
     def test_an_agent_takes_over_a_task_the_human_started_in_the_board(self):
         board = self.board()

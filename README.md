@@ -219,6 +219,9 @@ You type `kanvas <command>`; `kanvas -h` lists the commands and `kanvas <command
 | `start ID [-m NOTE]` | To do to doing, or take over a task you started in the board |
 | `finish ID -m SUMMARY` | Doing to review, or to done for tasks a YOLO task depends on; the summary is required and kept as a note |
 | `pause ID [-m NOTE]` | Doing back to to do |
+| `progress ID [TEXT] [--status working\|waiting\|blocked] [--ping]` | Report live status and refresh the heartbeat on a task in progress without adding a note |
+| `step ID TEXT` | Record a completed step in the task's activity log and refresh live status |
+| `handoff ID --to AGENT [--parallel] [-m TEXT]` | Hand a task in progress over to another agent, or fan out to concurrent subagents with `--parallel` |
 | `note ID TEXT` | Append a note; descriptions stay as the human wrote them |
 | `attach ID IMAGE [IMAGE ...] [-m TEXT]` | Append a note with images, such as screenshots; PNG, JPEG, GIF and WebP up to 10 MB |
 | `ask ID QUESTION` | Show that the agent waits for your reply in its conversation, until its next note |
@@ -284,7 +287,7 @@ Writes take a short lock and replace the file atomically, so several agents and 
 }
 ```
 
-States are `proposed`, `todo`, `doing`, `review` and `done`; blocked is computed. `"yolo": true` on a task puts it and everything it depends on under YOLO, and `"yolo_before": true` puts only what it depends on under YOLO, so agents stop before the task. `"at"` and `"by"` on a task say when it was created and by whom: the agent that proposed it, or `"human"` for tasks made in the browser. `"started"` says who started the task's current run and when, with `"human"` for a start in the browser; it goes when the task goes back to to do. A note edited in the browser gets an `"edited"` time next to its original `"at"`. A new task takes the highest number in its group plus one, so when the last task of a group is deleted or rejected, the next new task gets its ID. The CLI and the browser write the same canonical formatting, so diffs show only real changes. Unknown fields are preserved. See [`examples/drone.json`](examples/drone.json) for a complete board.
+States are `proposed`, `todo`, `doing`, `review` and `done`; blocked is computed. `"yolo": true` on a task puts it and everything it depends on under YOLO, and `"yolo_before": true` puts only what it depends on under YOLO, so agents stop before the task. `"at"` and `"by"` on a task say when it was created and by whom: the agent that proposed it, or `"human"` for tasks made in the browser. `"started"` says who started the task's current run and when, with `"human"` for a start in the browser; it goes when the task goes back to to do. While a task is in progress, optional `"workers"` (`by`, `at`, `from`, `status`, `text`) holds each active worker's live status and heartbeat (cleared on `finish`, `pause`, or leaving `doing`), supporting both single agents and concurrent parallel subagents, and optional `"activity"` holds structured `"handoff"` (sequential or `"mode": "parallel"`) and `"step"` entries (`at`, `by`, `kind`, `to`, `mode`, `text`) that persist into `review` and `done`. A note edited in the browser gets an `"edited"` time next to its original `"at"`. A new task takes the highest number in its group plus one, so when the last task of a group is deleted or rejected, the next new task gets its ID. The CLI and the browser write the same canonical formatting, so diffs show only real changes. Unknown fields are preserved. See [`examples/drone.json`](examples/drone.json) for a complete board.
 
 ### Images
 
