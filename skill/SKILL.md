@@ -54,7 +54,7 @@ Only the human can turn YOLO on or off. A proposal you link into a YOLO chain wi
 1. **Read the board:** `status`. Tell the user what waits for review, what is ready, what is blocked and what is proposed, and repeat any question still marked `(waiting for the human: ...)`. Revise proposals marked `(changes requested: ...)` as the human asked.
 2. **Pick a task:** if the user named one, `show ID`. Otherwise `ready`; when several tasks are ready, ask which one to take.
 3. **Start it:** `start ID -m "Plan: ..."`. Read the description and every note. A note starting with "Sent back:" is review feedback you must address.
-4. **Work.** Record findings with `note ID "..."`. Propose any extra work you discover with `propose`, linking it with `--deps`.
+4. **Work and keep the board alive.** During long-running work, update your live status with `progress ID "what you are doing now"` (or `--status waiting` / `--status blocked`, or `--ping` to refresh the heartbeat) on phase changes or every ~5–10 minutes (not in a tight loop) so the human can see at a glance that the task is moving and not stalled — a worker with no update for 15 minutes shows as quiet, and after 30 minutes shows as having no update. Record completed milestones with `step ID "what you finished"` so the task panel keeps a clean trail of work done. When handing off sequentially to another agent (e.g. a reviewer), run `handoff ID --to AGENT -m "what is done and what is next"`. When fanning out to multiple subagents in parallel on the same task, pass `--parallel` (`handoff ID --to AGENT --parallel -m "..."`) and give each parallel subagent a distinct name (such as `opus-impl` and `opus-tests`): the coordinator stays active as `waiting` while every parallel subagent gets its own live status and staleness timer, and when each subagent finishes and hands back (`handoff ID --as SUBAGENT --to COORDINATOR -m "..."`), they converge cleanly back into the coordinator. Record human-facing findings with `note ID "..."` and propose any extra work you discover with `propose`, linking it with `--deps`.
 5. **Finish:** `finish ID -m "..."` with a summary the human can accept or send back from: what changed for them, how you verified it, and what they should check. Tell the user the task is ready for review, then stop. Start the next task only when asked. Under YOLO, the tasks the YOLO task depends on are done instead of waiting for review, and you may go on with the next ready `(YOLO)` task without asking. The YOLO task itself goes to review; stop when no `(YOLO)` task is ready and summarize what you did.
 
 To stop halfway, run `pause ID -m "Where I left off and why"`.
@@ -104,6 +104,9 @@ The human decides from what you write on the board: whether to approve a proposa
 | `start ID [-m NOTE]` | todo -> doing |
 | `finish ID -m SUMMARY` | doing -> review, or done for tasks a YOLO task depends on (the summary is required) |
 | `pause ID [-m NOTE]` | doing -> todo |
+| `progress ID [TEXT] [--status working\|waiting\|blocked] [--ping]` | Update live status and heartbeat on a task in progress without adding a note |
+| `step ID TEXT` | Record a completed step in the task's persistent activity trail and refresh live status |
+| `handoff ID --to AGENT [--parallel] [-m TEXT]` | Hand a task in progress over to another agent, or fan out to parallel subagents with `--parallel` (each returns with `handoff --to COORDINATOR`) |
 | `note ID TEXT` | Append a note |
 | `attach ID IMAGE [IMAGE ...] [-m TEXT]` | Append a note with images (PNG, JPEG, GIF, WebP), such as screenshots of the result; prints the Markdown to show them in a proposal's description too |
 | `close [--port N]` | When the human asks, close this project’s board without deleting it (`-b PATH` selects another); closing the last board stops the server |
@@ -121,7 +124,7 @@ Notes and proposals record your name, so the human can tell who did what. Sign w
 
 ## Long or non-ASCII text
 
-Commands that take text also accept `--stdin` and `--file PATH`, which read UTF-8 on every platform. They give the plan for `start`, the summary for `finish`, the note for `pause` and `note`, the question for `ask`, and the description for `propose` and `edit`; the `-m` note of `edit` is an argument only. Use a heredoc for multi-line summaries:
+Commands that take text also accept `--stdin` and `--file PATH`, which read UTF-8 on every platform. They give the plan for `start`, the summary for `finish`, the note for `pause` and `note`, the update for `progress`, the step text for `step`, the context for `handoff`, the question for `ask`, and the description for `propose` and `edit`; the `-m` note of `edit` is an argument only. Use a heredoc for multi-line summaries:
 
 ```bash
 python .agents/skills/kanvas/kanvas.py finish TR-02 --stdin <<'EOF'

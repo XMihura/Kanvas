@@ -194,12 +194,21 @@ svg#edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-even
 @property --spin { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
 :is(.card, .kcard).s-doing::before, :is(.card, .kcard).yolo::after { content: ""; position: absolute; inset: -1.5px; border-radius: inherit; padding: 2px; pointer-events: none; -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; animation: spin 2.4s linear infinite; }
 :is(.card, .kcard).s-doing::before { background: conic-gradient(from var(--spin), transparent 0 55%, color-mix(in srgb, var(--c) 50%, transparent) 75%, var(--c) 97%, transparent); }
-:is(.card, .kcard).asking::before { content: none; }
+:is(.card, .kcard):is(.asking, .is-stale, .is-quiet, .is-waiting, .is-blocked)::before { content: none; }
+:is(.card, .kcard).is-quiet { border-color: color-mix(in srgb, var(--yolo) 60%, var(--border)); }
+:is(.card, .kcard).is-waiting { border-color: color-mix(in srgb, var(--todo) 65%, var(--border)); }
+:is(.card, .kcard).is-stale { border-style: dashed; border-color: color-mix(in srgb, var(--yolo) 80%, var(--danger)); }
+:is(.card, .kcard).is-blocked { border-color: color-mix(in srgb, var(--danger) 75%, var(--border)); }
 :is(.card, .kcard).yolo::after { inset: -4.5px; padding: 2.5px; border-radius: 13px; background: conic-gradient(from var(--spin), var(--y1), var(--y2), var(--y3), var(--y4), var(--y3), var(--y2), var(--y1)); animation-duration: 3.2s; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--y3) 60%, transparent)); }
 @keyframes spin { to { --spin: 1turn; } }
 .card.sel, .kcard.sel { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--c), var(--shadow-lg); }
 .card:focus-visible, .kcard:focus-visible { outline: 2px solid var(--accent); outline-offset: 6px; }
 .live { width: 7px; height: 7px; border-radius: 50%; background: var(--doing); flex: none; animation: live 1.6s ease-out infinite; }
+.live-static { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); }
+.live-static.s-quiet { background: var(--yolo); }
+.live-static.s-waiting { background: var(--todo); }
+.live-static.s-stale { background: color-mix(in srgb, var(--yolo) 45%, var(--danger)); }
+.live-static.s-blocked { background: var(--danger); }
 @keyframes live { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--doing) 60%, transparent); } 70%, 100% { box-shadow: 0 0 0 6px transparent; } }
 .agent { width: 15px; height: 15px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; font-size: 9.5px; font-weight: 750; color: #fff; background: var(--a); text-transform: uppercase; flex: none; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -243,8 +252,25 @@ button.yolo-go, button.yolo-go:hover { border: 0; color: var(--yolo-ink); font-w
 /* The live dot's ring reaches 6px past the dot, so only the text clips. */
 .card-foot .who { display: flex; align-items: center; gap: 5px; overflow: visible; }
 .card-foot .who > .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.card-foot .live { margin-right: 1px; }
+.card-foot .live, .card-foot .live-static { margin-right: 1px; }
 .card-foot .q { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.card-foot .meta-end { display: inline-flex; align-items: center; gap: 7px; flex: none; }
+.card-foot .hcount { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); }
+.agent-stack { display: inline-flex; align-items: center; flex: none; }
+.agent-stack .agent + .agent { margin-left: -4px; box-shadow: 0 0 0 1.5px var(--surface); }
+.agent-more { margin-left: 3px; font-size: 10.5px; font-weight: 650; color: var(--muted); }
+.card-status { display: flex; align-items: center; gap: 6px; margin-top: 2px; padding: 3px 6px; border-radius: 5px; background: color-mix(in srgb, var(--text) 5%, transparent); font-size: 11.5px; line-height: 1.3; color: var(--muted); min-width: 0; }
+.card-status .st-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-status.s-stale { background: color-mix(in srgb, var(--yolo) 14%, transparent); color: var(--text); }
+.card-status.s-blocked { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--text); }
+.card-status.s-waiting { background: color-mix(in srgb, var(--todo) 13%, transparent); }
+.lpill { display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 650; line-height: 1.5; white-space: nowrap; }
+.lpill .icon svg { width: 11px; height: 11px; }
+.lpill.s-active { color: color-mix(in srgb, var(--doing) var(--badge-mix), var(--text)); background: color-mix(in srgb, var(--doing) 16%, transparent); }
+.lpill.s-quiet { color: color-mix(in srgb, var(--yolo-mark) 85%, var(--text)); background: color-mix(in srgb, var(--yolo) 18%, transparent); }
+.lpill.s-waiting { color: color-mix(in srgb, var(--todo) var(--badge-mix), var(--text)); background: color-mix(in srgb, var(--todo) 16%, transparent); }
+.lpill.s-stale { color: color-mix(in srgb, var(--danger) 75%, var(--text)); background: color-mix(in srgb, var(--yolo) 26%, color-mix(in srgb, var(--danger) 18%, transparent)); }
+.lpill.s-blocked { color: var(--danger); background: color-mix(in srgb, var(--danger) 16%, transparent); }
 .handle { position: absolute; right: -8px; top: 50%; width: 16px; height: 16px; margin-top: -8px; border-radius: 50%; background: var(--surface); border: 2px solid var(--c); opacity: 0; cursor: crosshair; transition: opacity .15s, scale .15s; }
 .handle.in { right: auto; left: -8px; }
 #world.vertical .handle { right: auto; top: auto; left: 50%; bottom: -8px; margin: 0 0 0 -8px; }
@@ -339,8 +365,53 @@ button.yolo-go, button.yolo-go:hover { border: 0; color: var(--yolo-ink); font-w
 .now.s-proposed { border-style: dashed; }
 .now-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-height: 20px; font-size: 13.5px; font-weight: 650; }
 .now-head > .icon { color: var(--c); }
-.now-head > .live { margin: 0 4px; }
+.now-head > .live, .now-head > .live-static { margin: 0 4px; }
+.now-head > .note-btn:last-child { margin-left: auto; }
+.now-who + .note-btn:last-child { margin-left: 0; }
 .now-who { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 400; color: var(--muted); white-space: nowrap; }
+.now-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; color: var(--muted); }
+.now-meta .who { display: inline-flex; align-items: center; gap: 5px; color: var(--text); font-weight: 500; }
+.now-live { display: flex; align-items: flex-start; gap: 7px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--surface) 72%, transparent); border: 1px solid color-mix(in srgb, var(--c) 28%, var(--border)); font-size: 12.5px; line-height: 1.4; color: var(--text); }
+.now-live .now-live-label { flex: none; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding-top: 1px; }
+.now-live .now-live-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.now-workers { display: flex; flex-direction: column; gap: 6px; }
+.now-worker { display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--surface) 78%, transparent); border: 1px solid var(--border); font-size: 12px; }
+.now-worker.s-stale { border-color: color-mix(in srgb, var(--yolo) 65%, var(--danger)); background: color-mix(in srgb, var(--yolo) 10%, var(--surface)); }
+.now-worker.s-blocked { border-color: color-mix(in srgb, var(--danger) 65%, var(--border)); background: color-mix(in srgb, var(--danger) 8%, var(--surface)); }
+.now-worker-head { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; color: var(--muted); }
+.now-worker-head b { color: var(--text); font-weight: 600; }
+.now-worker-head .nw-time { margin-left: auto; font-size: 11.5px; color: var(--faint); }
+.now-worker-text { color: var(--text); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; padding-left: 20px; }
+.act-sec .section-head { flex-wrap: wrap; gap: 4px 8px; }
+.act-sec .section-head .count { text-transform: none; }
+.act-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 7px 9px; border-radius: 7px; background: var(--surface-2); border: 1px solid var(--border); }
+.act-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 6px 2px 4px; border-radius: 5px; background: var(--surface); border: 1px solid var(--border); font-size: 12px; color: var(--text); }
+.act-chip.active { border-color: color-mix(in srgb, var(--doing) 65%, var(--border)); background: color-mix(in srgb, var(--doing) 10%, var(--surface)); }
+.act-chip small { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+.act-arrow { color: var(--faint); font-size: 12px; }
+.act-turns { display: flex; flex-direction: column; gap: 6px; }
+.act-turn { border-radius: 7px; background: var(--surface-2); border: 1px solid var(--border); overflow: hidden; }
+.act-turn.active { border-color: color-mix(in srgb, var(--doing) 50%, var(--border)); }
+.act-turn.parallel { border-left: 3px solid color-mix(in srgb, var(--accent) 65%, var(--border)); }
+.act-turn > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; font-size: 12px; color: var(--muted); cursor: pointer; list-style: none; user-select: none; }
+.act-turn > summary::-webkit-details-marker { display: none; }
+.act-turn > summary::before { content: "▸"; font-size: 11px; color: var(--faint); width: 10px; flex: none; transition: transform .12s; }
+.act-turn[open] > summary::before { transform: rotate(90deg); }
+.act-turn > summary:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.act-turn > summary b { color: var(--text); font-weight: 600; }
+.act-turn > summary .act-tag { padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 600; background: color-mix(in srgb, var(--accent) 14%, transparent); color: color-mix(in srgb, var(--accent) 80%, var(--text)); }
+.act-turn > summary .act-meta { font-size: 11.5px; color: var(--faint); }
+.act-turn > summary .act-dur { margin-left: auto; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.act-turn-body { display: flex; flex-direction: column; gap: 6px; padding: 0 10px 8px 26px; }
+.act-handoff-msg { padding-left: 8px; border-left: 2px solid var(--border-strong); font-size: 12.5px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.act-steps { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.act-step { display: flex; align-items: flex-start; gap: 6px; font-size: 12.5px; line-height: 1.4; color: var(--text); }
+.act-step > .icon { color: var(--done); margin-top: 2px; }
+.act-step > .icon svg { width: 13px; height: 13px; }
+.act-step .st-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.act-step .st-time { flex: none; font-size: 11px; color: var(--faint); margin-top: 1px; }
+.act-turn-out { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--faint); padding-top: 2px; }
+.act-turn-out .icon svg { width: 12px; height: 12px; }
 .now-body { color: var(--text); }
 .now-body p { color: var(--muted); }
 .now-yolo { display: flex; flex-direction: column; gap: 7px; font-size: 12.5px; color: var(--muted); }
@@ -604,7 +675,7 @@ dialog.dlg[open]:has(> form > .help) { display: flex; flex-direction: column; }
   .yolo-tag, .yolo-chip, .edge.live, .live, :is(.card, .kcard)::before, :is(.card, .kcard)::after { animation: none !important; }
   :is(.card, .kcard).s-doing::before { content: none; }
   :is(.card, .kcard).s-doing:not(.asking) { border-color: var(--c); }
-  #world.animate, .progress span { transition: none; }
+  #world.animate, .progress span, .act-turn > summary::before { transition: none; }
   .handle { transition: opacity .15s; }
   .live { box-shadow: 0 0 0 3px color-mix(in srgb, var(--doing) 25%, transparent); }
   .card.zap { animation-delay: 0s !important; }
@@ -884,6 +955,8 @@ const SLOT = 16, SLOT_GAP = 6; // across-flow room a long arrow takes in each de
 const PORT_GAP = 12, PORT_MARGIN = 16; // spacing of arrow ends along a card side, and the corners they keep clear of
 const STUB = 44, FOLD_MIN = 3; // height of the stub a lane's finished tasks fold into, and how many it takes to fold them
 const POLL_MS = 1000;
+const WORKER_STATUSES = ["working", "waiting", "blocked"];
+const QUIET_MIN = 15, STALE_MIN = 30;
 
 const ICONS = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -932,6 +1005,9 @@ const ICONS = {
   stop: '<path fill="none" d="M8.5 3h7L21 8.5v7L15.5 21h-7L3 15.5v-7z"/><path d="M8 12h8"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   tag: '<path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r="1.5" fill="currentColor" stroke="none"/>',
+  alert: '<path d="M10.3 3.9 1.8 18.5a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  handoff: '<path d="M17 3l4 4-4 4"/><path d="M3 7h18"/><path d="M7 21l-4-4 4-4"/><path d="M21 17H3"/>',
   chevron: '<path d="m7 10 5 5 5-5"/>',
   more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
 };
@@ -985,6 +1061,15 @@ function ago(iso) {
   return new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
+function duration(ms) {
+  const mins = Math.max(0, Math.round(ms / 60000));
+  if (mins < 1) return "<1m";
+  if (mins < 60) return `${mins}m`;
+  if (mins < 1440) { const h = Math.floor(mins / 60), m = mins % 60; return m ? `${h}h ${m}m` : `${h}h`; }
+  const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60);
+  return h ? `${d}d ${h}h` : `${d}d`;
+}
+
 function colorFor(name) {
   let n = 0;
   for (const ch of String(name)) n = (n * 31 + ch.charCodeAt(0)) >>> 0;
@@ -1035,6 +1120,8 @@ function normalize(b) {
     t.deps = Array.isArray(t.deps) ? t.deps.map(String) : [];
     for (const flag of ["yolo", "yolo_before"]) if (t[flag]) t[flag] = true; else delete t[flag];
     t.notes = Array.isArray(t.notes) ? t.notes.filter(isObj) : [];
+    t.workers = Array.isArray(t.workers) ? t.workers.filter(isObj) : [];
+    t.activity = Array.isArray(t.activity) ? t.activity.filter(isObj) : [];
   }
   return b;
 }
@@ -1056,8 +1143,10 @@ function canonical(b) {
   const out = { kanvas: 1, title: b.title || "" };
   out.groups = b.groups.map((g) => ordered(g, ["id", "name"], ["id", "name"]));
   out.tasks = b.tasks.map((t) => {
-    const o = ordered(t, ["id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before"], ["id", "title", "state"]);
+    const o = ordered(t, ["id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before", "workers", "activity"], ["id", "title", "state"]);
     if (o.notes) o.notes = o.notes.map((n) => ordered(n, ["at", "by", "edited", "text"], ["at", "by", "text"]));
+    if (o.workers) o.workers = o.workers.map((w) => ordered(w, ["by", "at", "from", "status", "text"], ["by", "at"]));
+    if (o.activity) o.activity = o.activity.map((a) => ordered(a, ["at", "by", "kind", "to", "mode", "text"], ["at", "by", "kind"]));
     return o;
   });
   for (const k of Object.keys(b)) if (!Object.prototype.hasOwnProperty.call(out, k)) put(out, k, b[k]);
@@ -1159,12 +1248,179 @@ const questionText = (n) => String(n.text || "").slice(QUESTION.length).trim();
 // Kanvas recorded it (mirrors started_by in kanvas.py).
 const startedBy = (t) => (isObj(t.started) && typeof t.started.by === "string" && t.started.by) || null;
 
+// Primary active worker on a task in progress (mirrors active_agent in kanvas.py).
+function activeAgent(t) {
+  const ws = (Array.isArray(t.workers) ? t.workers : []).filter((w) => typeof w.by === "string" && w.by);
+  if (ws.length) {
+    const nonWait = ws.filter((w) => w.status !== "waiting");
+    return (nonWait.length ? nonWait : ws)[(nonWait.length ? nonWait : ws).length - 1].by;
+  }
+  const startedAt = isObj(t.started) && typeof t.started.at === "string" ? t.started.at : "";
+  const act = Array.isArray(t.activity) ? t.activity : [];
+  for (let i = act.length - 1; i >= 0; i--) {
+    const a = act[i];
+    if (a.kind === "handoff" && typeof a.to === "string" && a.to) {
+      const at = typeof a.at === "string" ? a.at : "";
+      if (!startedAt || !at || at >= startedAt) return a.to;
+    }
+  }
+  const sb = startedBy(t);
+  if (sb) return sb;
+  const last = t.notes[t.notes.length - 1];
+  return last && typeof last.by === "string" && last.by ? last.by : null;
+}
+
+// Timestamp of the latest signal from the active worker (human notes do not reset an agent's timer).
+function lastActivityAt(t) {
+  const holder = activeAgent(t), includeHuman = holder === "human";
+  const cands = [];
+  const addTs = (at, by) => { if (typeof at === "string" && at && (includeHuman || by !== "human")) cands.push(at); };
+  if (isObj(t.started)) addTs(t.started.at, t.started.by);
+  for (const w of Array.isArray(t.workers) ? t.workers : []) addTs(w.at, w.by);
+  for (const a of Array.isArray(t.activity) ? t.activity : []) addTs(a.at, a.by);
+  for (const n of t.notes || []) addTs(n.at, n.by);
+  if (!cands.length) return null;
+  let best = null, bestMs = -Infinity;
+  for (const ts of cands) {
+    const ms = Date.parse(ts);
+    if (!Number.isNaN(ms) && ms > bestMs) { bestMs = ms; best = ts; }
+  }
+  return best || cands.sort().pop();
+}
+
+// Per-worker liveness evaluation (mirrors worker_states in kanvas.py).
+function workerStates(t, now = Date.now()) {
+  if (t.state !== "doing") return [];
+  const raw = (Array.isArray(t.workers) ? t.workers : []).filter((w) => typeof w.by === "string" && w.by && w.by !== "human");
+  if (raw.length) {
+    return raw.map((w) => {
+      const by = w.by;
+      const status = WORKER_STATUSES.includes(w.status) ? w.status : "working";
+      const at = typeof w.at === "string" && w.at ? w.at : null;
+      const ms = at ? Date.parse(at) : NaN;
+      const ageMs = !Number.isNaN(ms) ? Math.max(0, now - ms) : null;
+      const ageMin = ageMs != null ? ageMs / 60000 : 0;
+      const kids = raw.filter((c) => c.from === by && c.by !== by);
+      const waitingOnChildren = status === "waiting" && kids.length > 0;
+      const stale = !waitingOnChildren && ageMs != null && ageMin >= STALE_MIN;
+      const quiet = !waitingOnChildren && !stale && ageMs != null && ageMin >= QUIET_MIN;
+      const kind = status === "blocked" ? "blocked" : stale ? "stale" : status === "waiting" ? "waiting" : quiet ? "quiet" : "active";
+      const text = typeof w.text === "string" ? w.text.trim() : "";
+      return { by, at, from: typeof w.from === "string" && w.from ? w.from : null, status, text, hasProgress: !!text, ageMs, stale, quiet, waitingOnChildren, children: kids.length, kind };
+    });
+  }
+  const by = activeAgent(t);
+  if (!by || by === "human") return [];
+  const at = lastActivityAt(t);
+  const ms = at ? Date.parse(at) : NaN;
+  const ageMs = !Number.isNaN(ms) ? Math.max(0, now - ms) : null;
+  const ageMin = ageMs != null ? ageMs / 60000 : 0;
+  const stale = ageMs != null && ageMin >= STALE_MIN;
+  const quiet = ageMs != null && !stale && ageMin >= QUIET_MIN;
+  const kind = stale ? "stale" : quiet ? "quiet" : "active";
+  const act = Array.isArray(t.activity) ? t.activity : [];
+  const lastNote = t.notes[t.notes.length - 1];
+  const actText = act.length && typeof act[act.length - 1].text === "string" ? act[act.length - 1].text.trim() : "";
+  const noteText = lastNote && lastNote.by !== "human" && typeof lastNote.text === "string" ? lastNote.text.trim() : "";
+  return [{ by, at, from: null, status: "working", text: actText || noteText, hasProgress: false, ageMs, stale, quiet, waitingOnChildren: false, children: 0, kind }];
+}
+
+const WORKER_RANK = { blocked: 0, stale: 1, active: 2, quiet: 3, waiting: 4 };
+
+// Rollup live progress and worst-case staleness across all active workers (mirrors task_liveness in kanvas.py).
+function taskLiveness(t, now = Date.now()) {
+  if (t.state !== "doing") return null;
+  const workers = workerStates(t, now);
+  if (!workers.length) return null;
+  const blocked = workers.filter((w) => w.kind === "blocked");
+  const stales = workers.filter((w) => w.kind === "stale");
+  const actives = workers.filter((w) => w.kind === "active");
+  const quiets = workers.filter((w) => w.kind === "quiet");
+  let kind, primary;
+  if (blocked.length) { kind = "blocked"; primary = blocked[0]; }
+  else if (stales.length) { kind = "stale"; primary = stales.reduce((a, b) => ((b.ageMs || 0) > (a.ageMs || 0) ? b : a)); }
+  else if (actives.length) { kind = "active"; primary = actives.reduce((a, b) => ((b.ageMs ?? Infinity) < (a.ageMs ?? Infinity) ? b : a)); }
+  else if (quiets.length) { kind = "quiet"; primary = quiets.reduce((a, b) => ((b.ageMs || 0) > (a.ageMs || 0) ? b : a)); }
+  else { kind = "waiting"; primary = workers[0]; }
+  const startedAt = isObj(t.started) && typeof t.started.at === "string" ? t.started.at : null;
+  const startedMs = startedAt ? Date.parse(startedAt) : NaN;
+  const elapsedMs = !Number.isNaN(startedMs) ? Math.max(0, now - startedMs) : null;
+  const sorted = [...workers].sort((a, b) => (WORKER_RANK[a.kind] - WORKER_RANK[b.kind]) || ((b.ageMs || 0) - (a.ageMs || 0)));
+  return {
+    kind, primary, workers: sorted, by: primary.by, at: primary.at, startedAt, status: primary.status, text: primary.text,
+    hasProgress: primary.hasProgress, ageMs: primary.ageMs, elapsedMs, stale: kind === "stale", quiet: kind === "quiet",
+    blockedCount: blocked.length, staleCount: stales.length, activeCount: actives.length,
+  };
+}
+
+// Per-agent work spans built from `activity`, supporting sequential handoffs, parallel fan-out/fan-in, and pause/restart.
+function agentSpans(t, now = Date.now()) {
+  const act = Array.isArray(t.activity) ? t.activity : [];
+  if (!act.length) return [];
+  const spans = [], openByAgent = new Map();
+  const ensureOpen = (agent, at, opts = {}) => {
+    if (openByAgent.has(agent)) return openByAgent.get(agent);
+    const span = {
+      agent, from: opts.from || null, parallel: !!opts.parallel, at: at || null, endAt: null,
+      handoffIn: opts.handoffIn || null, handoffOut: null, delegated: [], returned: [], steps: [], active: false,
+    };
+    spans.push(span);
+    openByAgent.set(agent, span);
+    return span;
+  };
+  const startedAt = isObj(t.started) && typeof t.started.at === "string" ? t.started.at : null;
+  const firstAt = typeof act[0].at === "string" ? act[0].at : null;
+  const startPrecedes = startedAt && (!firstAt || (!Number.isNaN(Date.parse(startedAt)) && !Number.isNaN(Date.parse(firstAt)) && Date.parse(startedAt) <= Date.parse(firstAt)));
+  const initAgent = startPrecedes ? (startedBy(t) || act[0].by || "?") : (act[0].by || startedBy(t) || "?");
+  const initAt = startPrecedes ? startedAt : firstAt;
+  ensureOpen(initAgent, initAt);
+  for (const a of act) {
+    if (a.kind === "handoff") {
+      const sender = a.by || "?", recv = a.to || "?", isPar = a.mode === "parallel";
+      const fromSpan = ensureOpen(sender, a.at);
+      if (isPar) {
+        fromSpan.delegated.push(a);
+      } else {
+        fromSpan.endAt = a.at || fromSpan.endAt;
+        fromSpan.handoffOut = a;
+        openByAgent.delete(sender);
+      }
+      if (openByAgent.has(recv)) {
+        openByAgent.get(recv).returned.push(a);
+      } else {
+        ensureOpen(recv, a.at, { from: sender, parallel: isPar, handoffIn: a });
+      }
+    } else {
+      ensureOpen(a.by || "?", a.at).steps.push(a);
+    }
+  }
+  const activeWorkers = new Set((Array.isArray(t.workers) ? t.workers : []).map((w) => w.by).filter(Boolean));
+  const ln = t.notes[t.notes.length - 1];
+  for (const span of spans) {
+    const isStillOpen = openByAgent.get(span.agent) === span;
+    if (t.state === "doing") {
+      span.active = isStillOpen && (activeWorkers.size ? activeWorkers.has(span.agent) : span === spans[spans.length - 1]);
+    } else if (isStillOpen && !span.endAt) {
+      const cands = [span.steps[span.steps.length - 1]?.at, span.returned[span.returned.length - 1]?.at, ln?.at].filter((x) => x && !Number.isNaN(Date.parse(x)));
+      const end = cands.sort((a, b) => Date.parse(a) - Date.parse(b)).pop();
+      if (end && (!span.at || Date.parse(end) >= Date.parse(span.at))) span.endAt = end;
+    }
+    const s = span.at ? Date.parse(span.at) : NaN;
+    const e = span.endAt ? Date.parse(span.endAt) : (span.active ? now : NaN);
+    span.durationMs = !Number.isNaN(s) && !Number.isNaN(e) ? Math.max(0, e - s) : null;
+  }
+  return spans;
+}
+
 // Who works on a task in progress or did it, and when they last did something: tasks started before Kanvas
 // recorded starts name the author of their last note.
 function worker(t) {
-  const last = t.notes[t.notes.length - 1], by = startedBy(t) || (last && (last.by || "?"));
-  const at = [isObj(t.started) && t.started.at, last && last.at].filter((x) => typeof x === "string" && x).sort().pop();
-  return by ? { by, at, text: last ? last.text : `Started by ${by}` } : null;
+  const last = t.notes[t.notes.length - 1];
+  const by = t.state === "doing" ? activeAgent(t) : (startedBy(t) || (last && (last.by || "?")));
+  const at = t.state === "doing" ? lastActivityAt(t) : [isObj(t.started) && t.started.at, last && last.at].filter((x) => typeof x === "string" && x).sort().pop();
+  const ws = t.state === "doing" && Array.isArray(t.workers) ? t.workers : [];
+  const activeText = ws.find((w) => w.by === by && typeof w.text === "string" && w.text.trim())?.text.trim();
+  return by ? { by, at, text: activeText || (last ? last.text : `Started by ${by}`) } : null;
 }
 
 // The note in which the human asked for changes to a proposal, until an agent answers it: a note from an agent after
@@ -2045,7 +2301,7 @@ const prefs = (() => {
 const savePrefs = () => { try { localStorage.setItem("kanvas:prefs", JSON.stringify(prefs)); } catch (e) { /* storage disabled */ } };
 
 const viewPref = () => (phone.matches ? "phoneView" : "view");
-const ui = { view: prefs[viewPref()], selected: null, search: "", states: new Set(), groups: new Set(), hover: null, link: null, editingDesc: false, focusDesc: false, editingNote: null, focusNote: false, panelStale: false, editingTitle: false };
+const ui = { view: prefs[viewPref()], selected: null, search: "", states: new Set(), groups: new Set(), hover: null, link: null, editingDesc: false, focusDesc: false, editingNote: null, focusNote: false, panelStale: false, editingTitle: false, openSpans: new Map() };
 // Unsaved text in the panel survives re-renders caused by agent changes.
 // descBase is the description as it was when editing began, to notice an agent changing it meanwhile.
 // `back` keeps, per task, the text of saves that failed while another task was open, for when it opens again.
@@ -2540,8 +2796,11 @@ const ops = {
       throw new Error(`${t.id} was revised since you opened it; read the new version first`);
     }
     const starts = state === "doing" && t.state !== "doing";
-    if (starts) t.started = { at, by: "human" };
-    else if (state === "todo" || state === "proposed") delete t.started;
+    if (starts) { t.started = { at, by: "human" }; t.workers = []; }
+    else {
+      if (state === "todo" || state === "proposed") delete t.started;
+      if (state !== "doing") t.workers = [];
+    }
     t.state = state;
     const note = text || (starts ? "Started in the board." : "");
     if (note) addNote(t, note, at);
@@ -2798,8 +3057,59 @@ function cardLabel(t, vs, waits) {
   return compact(`${t.id} ${t.title}`, q ? "Waiting for you" : LABEL[vs], who || null).join(", ");
 }
 
-function cardFoot(t) {
+function livenessPill(item, multi = false) {
+  if (!item) return null;
+  if (item.kind === "blocked") return h("span", { class: "lpill s-blocked" }, icon("alert"), multi ? `Blocked · ${item.by}` : "Blocked");
+  if (item.kind === "stale") return h("span", { class: "lpill s-stale" }, icon("alert"), multi ? `No update · ${item.by} ${duration(item.ageMs)}` : `No update · ${duration(item.ageMs)}`);
+  if (item.kind === "waiting") return h("span", { class: "lpill s-waiting" }, icon("clock"), item.waitingOnChildren ? `Waiting (${item.children})` : "Waiting");
+  if (item.kind === "quiet") return h("span", { class: "lpill s-quiet" }, icon("clock"), multi ? `Quiet · ${item.by} ${duration(item.ageMs)}` : `Quiet · ${duration(item.ageMs)}`);
+  return h("span", { class: "lpill s-active" }, multi && item.activeCount > 1 ? `${item.activeCount} active` : "Active");
+}
+
+function livenessDot(live) {
+  if (!live || live.kind === "active") return h("i", { class: "live" });
+  return h("i", { class: `live-static s-${live.kind}` });
+}
+
+function livenessTooltip(t, live) {
+  const lines = [];
+  if (live.workers.length > 1) {
+    lines.push(`${live.workers.length} active agents${live.elapsedMs != null ? ` (${duration(live.elapsedMs)} in doing)` : ""}:`);
+    for (const w of live.workers) {
+      const st = w.kind === "blocked" ? "blocked" : w.kind === "stale" ? `no update ${duration(w.ageMs)}`
+        : w.waitingOnChildren ? `waiting on ${w.children} subagent${w.children === 1 ? "" : "s"}`
+        : w.kind === "waiting" ? "waiting" : w.kind === "quiet" ? `quiet ${duration(w.ageMs)}` : `active ${ago(w.at)}`;
+      lines.push(`• ${w.by} (${st})${w.text ? `: ${w.text.split("\n")[0]}` : ""}`);
+    }
+    return lines.join("\n");
+  }
+  lines.push(`Active agent: ${live.by}`);
+  const label = live.kind === "blocked" ? "Blocked" : live.kind === "stale" ? `No update for ${duration(live.ageMs)}` : live.kind === "waiting" ? "Waiting" : live.kind === "quiet" ? `Quiet for ${duration(live.ageMs)}` : "Active";
+  lines.push(`Status: ${label}`);
+  if (live.at) lines.push(`Last update: ${ago(live.at)} (${new Date(live.at).toLocaleString()})`);
+  if (live.elapsedMs != null) lines.push(`In doing: ${duration(live.elapsedMs)}`);
+  if (live.text) lines.push("", live.text);
+  return lines.join("\n");
+}
+
+function cardStatusLine(t) {
+  if (vstate(t) !== "doing" || openQuestion(t)) return null;
+  const live = taskLiveness(t);
+  if (!live) return null;
+  const multi = live.workers.length > 1;
+  const firstLine = (live.text || "").split("\n")[0].trim();
+  const display = multi && live.kind === "active" && firstLine ? `${live.by}: ${firstLine}` : firstLine;
+  const showPill = live.kind !== "active" || multi;
+  if (!showPill && !display) return null;
+  return h("div", { class: `card-status s-${live.kind}`, title: livenessTooltip(t, live) },
+    showPill ? livenessPill(live, multi) : null,
+    display ? h("span", { class: "st-text" }, display) : null);
+}
+
+function cardFoot(t, { compact: isCompact = false } = {}) {
   const vs = vstate(t), notes = t.notes.length, q = openQuestion(t), w = vs === "doing" || vs === "review" ? worker(t) : null;
+  const live = vs === "doing" && !q ? taskLiveness(t) : null;
+  const handoffs = (t.activity || []).filter((a) => a.kind === "handoff");
   let left = null;
   if (q) {
     const by = q.by || "?", text = questionText(q);
@@ -2807,6 +3117,22 @@ function cardFoot(t) {
   } else if (vs === "blocked") {
     const waits = unmet(t);
     left = h("span", { class: "grow", title: `Waiting on ${waits.join(", ")}` }, icon("lock"), ` ${waits[0]}${waits.length > 1 ? ` +${waits.length - 1}` : ""}`);
+  } else if (live) {
+    const multi = live.workers.length > 1;
+    let timeText = live.at ? ago(live.at) : "";
+    if (isCompact && live.kind === "stale") timeText = `no update ${duration(live.ageMs)}`;
+    else if (isCompact && live.kind === "blocked") timeText = "blocked";
+    else if (isCompact && live.kind === "waiting") timeText = "waiting";
+    else if (live.elapsedMs != null && live.ageMs != null && live.elapsedMs - live.ageMs >= 5 * 60000) timeText = `${ago(live.at)} · ${duration(live.elapsedMs)} total`;
+    if (multi) {
+      const shown = live.workers.slice(0, 3), extra = live.workers.length - shown.length;
+      const stack = h("span", { class: "agent-stack" }, shown.map((x) => agentMark(x.by)), extra > 0 ? h("span", { class: "agent-more" }, `+${extra}`) : null);
+      const whoText = isCompact ? `${live.workers.length} agents` : `${live.workers.length} agents${timeText ? ` · ${timeText}` : ""}`;
+      left = h("span", { class: "grow who", title: livenessTooltip(t, live) }, livenessDot(live), stack, h("span", { class: "t" }, whoText));
+    } else {
+      left = h("span", { class: "grow who", title: livenessTooltip(t, live) },
+        livenessDot(live), agentMark(live.by), h("span", { class: "t" }, timeText ? `${live.by} · ${timeText}` : live.by));
+    }
   } else if (w) {
     left = h("span", { class: "grow who", title: w.text }, vs === "doing" && w.by !== "human" ? h("i", { class: "live" }) : null, agentMark(w.by), h("span", { class: "t" }, w.at ? `${w.by} · ${ago(w.at)}` : w.by));
   } else if (vs === "proposed" && t.by) {
@@ -2816,7 +3142,12 @@ function cardFoot(t) {
   } else {
     left = h("span", { class: "grow" });
   }
-  return h("div", { class: "card-foot" }, left, notes ? h("span", { title: `${notes} note${notes > 1 ? "s" : ""}` }, icon("note"), ` ${notes}`) : null);
+  const hTip = handoffs.length ? `Activity: ${agentSpans(t).map((x) => x.agent).join(" → ")}` : null;
+  const meta = compact(
+    handoffs.length ? h("span", { class: "hcount", title: hTip }, icon("handoff"), ` ${handoffs.length}`) : null,
+    notes ? h("span", { title: `${notes} note${notes > 1 ? "s" : ""}` }, icon("note"), ` ${notes}`) : null,
+  );
+  return h("div", { class: "card-foot" }, left, meta.length ? h("span", { class: "meta-end" }, meta) : null);
 }
 
 const isYoloTarget = (t) => yoloActive(t) && same(yoloVia(t), t.id);
@@ -2839,15 +3170,17 @@ function yoloTag(t) {
 }
 
 function fillCard(el, t) {
-  const vs = vstate(t), asking = !!openQuestion(t);
-  el.className = `card s-${vs}${asking ? " asking" : ""}${same(ui.selected, t.id) ? " sel" : ""}${multi.has(key(t.id)) ? " multi-on" : ""}${isYoloTarget(t) ? " yolo" : isYoloStop(t) ? " yolo-stop" : ""}${["enter", "flash", "moving", "zap"].filter((c) => el.classList.contains(c)).map((c) => ` ${c}`).join("")}`;
+  const vs = vstate(t), asking = !!openQuestion(t), live = vs === "doing" && !asking ? taskLiveness(t) : null;
+  const lcls = live && live.kind !== "active" ? ` is-${live.kind}` : "";
+  el.className = `card s-${vs}${asking ? " asking" : ""}${lcls}${same(ui.selected, t.id) ? " sel" : ""}${multi.has(key(t.id)) ? " multi-on" : ""}${isYoloTarget(t) ? " yolo" : isYoloStop(t) ? " yolo-stop" : ""}${["enter", "flash", "moving", "zap"].filter((c) => el.classList.contains(c)).map((c) => ` ${c}`).join("")}`;
   el.dataset.id = t.id;
   el.setAttribute("role", "option");
   el.setAttribute("aria-label", cardLabel(t, vs, unmet(t)));
+  const badgeText = asking ? "Waiting for you" : live && live.kind === "stale" ? `No update · ${duration(live.ageMs)}` : live && live.kind === "blocked" ? "Blocked" : live && live.kind === "waiting" ? "Waiting" : LABEL[vs];
   el.replaceChildren(...compact(
-    h("div", { class: "card-head" }, h("span", { class: "cid" }, t.id), h("span", { class: "head-end" }, yoloTag(t), h("span", { class: "badge" }, asking ? "Waiting for you" : LABEL[vs]))),
+    h("div", { class: "card-head" }, h("span", { class: "cid" }, t.id), h("span", { class: "head-end" }, yoloTag(t), h("span", { class: "badge" }, badgeText))),
     h("div", { class: "card-title", title: t.title }, t.title),
-    cardFoot(t),
+    cardFoot(t, { compact: true }),
     store.readOnly ? null : h("div", { class: "handle in", title: "Drag onto another card: this card will depend on that one" }),
     store.readOnly ? null : h("div", { class: "handle out", title: "Drag onto another card: that card will depend on this one" }),
   ));
@@ -3617,9 +3950,10 @@ function markColumn() {
 }
 
 function kanbanCard(t) {
-  const vs = vstate(t), g = groupOf(t), asking = !!openQuestion(t);
+  const vs = vstate(t), g = groupOf(t), asking = !!openQuestion(t), live = vs === "doing" && !asking ? taskLiveness(t) : null;
+  const lcls = live && live.kind !== "active" ? ` is-${live.kind}` : "";
   const el = h("div", {
-    class: `kcard s-${vs}${asking ? " asking" : ""}${same(ui.selected, t.id) ? " sel" : ""}${multi.has(key(t.id)) ? " multi-on" : ""}`, "data-id": t.id, draggable: store.readOnly ? null : "true",
+    class: `kcard s-${vs}${asking ? " asking" : ""}${lcls}${same(ui.selected, t.id) ? " sel" : ""}${multi.has(key(t.id)) ? " multi-on" : ""}`, "data-id": t.id, draggable: store.readOnly ? null : "true",
     role: "option", "aria-label": cardLabel(t, vs, unmet(t)),
     onclick: (e) => (picking ? pickToggle(t.id) : multiClick(e) ? toggleMulti(t.id) : select(t.id)),
   },
@@ -3627,6 +3961,7 @@ function kanbanCard(t) {
     asking ? h("span", { class: "badge" }, "Waiting for you") : null,
     g ? h("span", { class: "gchip", title: g.name }, groupTag(groupColor(g)), h("span", {}, g.name)) : null)),
   h("div", { class: "card-title" }, t.title),
+  cardStatusLine(t),
   cardFoot(t));
   el.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/kanvas-id", t.id); e.dataTransfer.effectAllowed = "move"; el.classList.add("dragging"); });
   el.addEventListener("dragend", () => el.classList.remove("dragging"));
@@ -4059,6 +4394,7 @@ function fillPanel(panel, t) {
     h("div", { class: "p-body" },
       title,
       nowCard(t, vs, ro, top),
+      activitySection(t),
       desc ? h("section", { class: "p-sec" },
         t.desc || ui.editingDesc ? h("div", { class: "section-head" }, "Description",
           checks.length ? [h("span", { class: "lane-bar", title: `${done} of ${checks.length} checked` }, h("i", { style: `width:${(100 * done) / checks.length}%` })), h("span", { class: "count" }, `${done}/${checks.length}`)] : null,
@@ -4117,15 +4453,41 @@ function nowCard(t, vs, ro, note) {
   const cr = note && note === changeRequest(t) ? note : null, author = t.by && t.by !== "human" ? t.by : "the agent";
   const dismiss = () => undoable(ops.note(t.id, "Dismissed the question: no reply is coming in the chat."), "Question dismissed");
   const say = () => h("button", { class: "say", title: "Copy", onclick: () => copy(`work on ${t.id}`) }, `work on ${t.id}`, icon("copy"));
-  const mine = vs === "doing" && startedBy(t) === "human";
+  const mine = vs === "doing" && activeAgent(t) === "human";
+  const live = vs === "doing" && !q && !mine ? taskLiveness(t) : null;
   const [mark, headline, body] = q ? [icon("ask"), "Waiting for your reply", null] : cr ? [icon("edit"), "Changes requested", null] : {
     proposed: [icon("spark"), "Proposed", h("p", {}, "Approve it to make it available for work, ask for changes, or reject it.")],
     blocked: [icon("lock"), "Blocked", h("p", {}, "Starts when ", list(waits), waits.length > 1 ? " are done." : " is done.")],
     todo: [icon("play"), "Ready to start", ro ? null : h("p", {}, "Start it yourself, or tell an agent ", say())],
-    doing: [mine ? icon("play") : h("i", { class: "live" }), "In progress", null],
+    doing: [mine ? icon("play") : livenessDot(live), "In progress", null],
     review: [icon("check"), "Ready for your review", null],
     done: [icon("check"), "Done", null],
   }[vs];
+  const sb = startedBy(t);
+  const multiWorkers = live && live.workers.length > 1;
+  const liveMeta = live ? (multiWorkers
+    ? h("div", { class: "now-meta" },
+      h("span", {}, `${live.workers.length} active agents`),
+      live.elapsedMs != null ? h("span", { title: live.startedAt ? `Started ${new Date(live.startedAt).toLocaleString()}` : null }, `${duration(live.elapsedMs)} in doing`) : null,
+      sb ? h("span", {}, `Started by ${sb}`) : null)
+    : h("div", { class: "now-meta" },
+      h("span", { class: "who" }, agentMark(live.by), live.by),
+      live.at ? h("span", { title: new Date(live.at).toLocaleString() }, `Updated ${ago(live.at)}`) : null,
+      live.elapsedMs != null ? h("span", { title: live.startedAt ? `Started ${new Date(live.startedAt).toLocaleString()}` : null }, `${duration(live.elapsedMs)} in doing`) : null,
+      sb && sb !== live.by ? h("span", {}, `Started by ${sb}`) : null)) : null;
+  const liveNow = live ? (multiWorkers
+    ? h("div", { class: "now-workers" }, live.workers.map((w) => h("div", { class: `now-worker s-${w.kind}` },
+      h("div", { class: "now-worker-head" },
+        livenessDot(w),
+        agentMark(w.by),
+        h("b", {}, w.by),
+        livenessPill(w),
+        w.from ? h("span", {}, `from ${w.from}`) : null,
+        w.at ? h("span", { class: "nw-time", title: new Date(w.at).toLocaleString() }, ago(w.at)) : null),
+      w.text ? h("div", { class: "now-worker-text" }, w.text) : null)))
+    : live.hasProgress ? h("div", { class: "now-live" },
+      h("span", { class: "now-live-label" }, live.status === "waiting" ? "Waiting" : live.status === "blocked" ? "Blocked" : "Now"),
+      h("span", { class: "now-live-text" }, live.text)) : null) : null;
   const via = yoloVia(t), complete = t.yolo && t.state === "review", stop = isYoloStop(t), holder = stop ? yoloHolder(t) : null;
   const stops = isYoloTarget(t) ? openBefore(t).filter(yoloStop).map((x) => x.id) : [];
   const chain = (id) => [yoloStop(get(id) || {}) ? "YOLO before " : "YOLO up to ", ref(id)];
@@ -4146,7 +4508,9 @@ function nowCard(t, vs, ro, note) {
   const moves = ro || editing ? [] : stateMoves(t);
   const gone = q && !ro && !editing ? h("button", { class: "dismiss", title: "No reply is coming in the chat: clear the question with a note", onclick: dismiss }, icon("x"), "Dismiss") : null;
   return h("div", { class: `now s-${q ? "ask" : vs}` },
-    h("div", { class: "now-head" }, mark, headline, who, note && !ro && !editing ? noteEditBtn(t, note) : null),
+    h("div", { class: "now-head" }, mark, headline, live ? livenessPill(live, multiWorkers) : null, live ? null : who, note && !ro && !editing ? noteEditBtn(t, note) : null),
+    liveMeta,
+    liveNow,
     editing ? noteEditor(t, note)
       : note ? h("div", { class: "now-body md", html: markdown(q ? questionText(q) : cr ? changesText(cr) : note.text || ""), ondblclick: ro ? null : () => editNote(t, note) })
       : body ? h("div", { class: "now-body md" }, body) : null,
@@ -4157,6 +4521,78 @@ function nowCard(t, vs, ro, note) {
     moves.length || ya ? h("div", { class: "now-actions" },
       moves.map((m) => h("button", { class: m.primary ? `primary to s-${m.to}` : m.danger ? "danger" : "", title: m.to && !m.primary ? `Moves it to ${LABEL[m.to]}` : null, onclick: m.run }, icon(m.icon), m.label)),
       ya ? h("button", { class: "yolo-btn", onclick: ya.run }, icon(ya.icon), ya.label) : null) : null);
+}
+
+function activitySection(t) {
+  const spans = agentSpans(t);
+  if (!spans.length) return null;
+  const act = t.activity || [];
+  const handoffs = act.filter((a) => a.kind === "handoff").length;
+  const steps = act.filter((a) => a.kind !== "handoff").length;
+  const uniqueAgents = new Set(spans.map((s) => s.agent)).size;
+  const summary = compact(
+    uniqueAgents > 1 ? `${uniqueAgents} agents` : null,
+    handoffs ? `${handoffs} handoff${handoffs === 1 ? "" : "s"}` : null,
+    steps ? `${steps} step${steps === 1 ? "" : "s"}` : null,
+  ).join(" · ");
+  const hasParallel = spans.some((s) => s.parallel || s.delegated.length);
+  const chain = handoffs ? h("div", { class: "act-chain", "aria-label": "Agent handoff chain" },
+    spans.map((span, i) => [
+      i ? h("span", { class: "act-arrow", "aria-hidden": "true" }, span.parallel ? "⑂" : "→") : null,
+      h("span", { class: `act-chip${span.active ? " active" : ""}`, title: span.at ? `${span.agent}${span.from ? ` (from ${span.from})` : ""} · ${new Date(span.at).toLocaleString()}` : span.agent },
+        agentMark(span.agent),
+        h("span", {}, span.agent),
+        span.durationMs != null ? h("small", {}, duration(span.durationMs)) : null),
+    ])) : null;
+  const compactDefault = spans.length > 2 || steps > 4;
+  const isSpanOpen = (span, i) => {
+    const k = `${t.id}:${i}`;
+    if (ui.openSpans.has(k)) return ui.openSpans.get(k);
+    return span.active || !compactDefault;
+  };
+  const allOpen = spans.every((s, i) => isSpanOpen(s, i));
+  const toggleAll = () => {
+    const next = !allOpen;
+    spans.forEach((_, i) => ui.openSpans.set(`${t.id}:${i}`, next));
+    renderPanel();
+  };
+  const spanEls = spans.map((span, i) => {
+    const k = `${t.id}:${i}`;
+    const label = span.handoffIn ? `from ${span.from}` : i === 0 ? "started" : null;
+    const whenTitle = span.at ? new Date(span.at).toLocaleString() : null;
+    const metaParts = compact(
+      span.steps.length ? `${span.steps.length} step${span.steps.length === 1 ? "" : "s"}` : null,
+      span.delegated.length ? `delegated ${span.delegated.length}` : null,
+      span.returned.length ? `${span.returned.length} returned` : null,
+      span.handoffOut ? `→ ${span.handoffOut.to || "?"}` : null,
+    );
+    const hasBody = !!(span.handoffIn?.text || span.steps.length || span.delegated.length || span.returned.length || span.handoffOut);
+    const det = h("details", { class: `act-turn${span.active ? " active" : ""}${span.parallel ? " parallel" : ""}`, open: isSpanOpen(span, i) },
+      h("summary", {},
+        agentMark(span.agent),
+        h("b", {}, span.agent),
+        span.parallel ? h("span", { class: "act-tag" }, "parallel") : null,
+        label ? h("span", {}, label) : null,
+        metaParts.length ? h("span", { class: "act-meta" }, `· ${metaParts.join(" · ")}`) : null,
+        span.durationMs != null ? h("span", { class: "act-dur", title: whenTitle || (span.active ? "Time in current turn" : "Turn duration") }, duration(span.durationMs)) : null),
+      hasBody ? h("div", { class: "act-turn-body" },
+        span.handoffIn && span.handoffIn.text ? h("div", { class: "act-handoff-msg" }, span.handoffIn.text) : null,
+        span.steps.length ? h("ul", { class: "act-steps" }, span.steps.map((s) => h("li", { class: "act-step" },
+          icon("check"),
+          h("span", { class: "st-body" }, s.text || ""),
+          s.at ? h("span", { class: "st-time", title: new Date(s.at).toLocaleString() }, ago(s.at)) : null))) : null,
+        span.delegated.length ? h("div", { class: "act-turn-out" }, icon("handoff"), `Delegated in parallel to ${span.delegated.map((d) => d.to || "?").join(", ")}`) : null,
+        span.returned.length ? span.returned.map((r) => h("div", { class: "act-turn-out" }, icon("check"), `${r.by || "?"} returned${r.text ? `: ${r.text}` : ""}`)) : null,
+        span.handoffOut ? h("div", { class: "act-turn-out" }, icon("handoff"), `${span.parallel ? "Returned" : "Handed off"} to ${span.handoffOut.to || "?"}${span.handoffOut.text ? `: ${span.handoffOut.text}` : ""}`) : null) : null);
+    det.addEventListener("toggle", () => ui.openSpans.set(k, det.open));
+    return det;
+  });
+  return h("section", { class: "p-sec act-sec" },
+    h("div", { class: "section-head" }, "Agent activity",
+      summary ? h("span", { class: "count" }, summary) : null,
+      spans.length > 1 ? h("button", { class: "ghost", onclick: toggleAll }, allOpen ? "Collapse all" : "Expand all") : null),
+    hasParallel ? null : chain,
+    h("div", { class: "act-turns" }, spanEls));
 }
 
 function stateMenu(t) {
@@ -5859,7 +6295,16 @@ function setupChrome() {
     if (board && id && get(id) && !same(id, ui.selected)) select(id);
     else if (board && !id && ui.selected) select(null);
   });
-  setInterval(() => { if (board && ui.view === "graph") for (const t of board.tasks) if (t.notes.length && cardEls.has(key(t.id))) fillCard(cardEls.get(key(t.id)), t); }, 60000);
+  setInterval(() => {
+    if (!board) return;
+    if (ui.view === "graph") {
+      for (const t of board.tasks) if ((t.state === "doing" || t.notes.length) && cardEls.has(key(t.id))) fillCard(cardEls.get(key(t.id)), t);
+    } else if (ui.view === "board" && !cardPress) {
+      renderKanban();
+    }
+    const sel = ui.selected && get(ui.selected);
+    if (sel && sel.state === "doing") renderPanel();
+  }, 60000);
   setupGraphInput();
   setupBoardInput();
   setupMenus();

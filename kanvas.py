@@ -50,11 +50,20 @@ PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9]{0,5}$")
 UNGROUPED_PREFIX = "G"
 # Keys added after the first release go last: older versions write the keys they do not know after the ones they
 # know, so they write the same file.
-TASK_KEYS = ("id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before")
+TASK_KEYS = ("id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before",
+             "workers", "activity")
 REQUIRED_TASK_KEYS = ("id", "title", "state")
 GROUP_KEYS = ("id", "name")
 NOTE_KEYS = ("at", "by", "edited", "text")
 REQUIRED_NOTE_KEYS = ("at", "by", "text")
+WORKER_KEYS = ("by", "at", "from", "status", "text")
+REQUIRED_WORKER_KEYS = ("by", "at")
+WORKER_STATUSES = ("working", "waiting", "blocked")
+ACTIVITY_KEYS = ("at", "by", "kind", "to", "mode", "text")
+REQUIRED_ACTIVITY_KEYS = ("at", "by", "kind")
+ACTIVITY_KINDS = ("handoff", "step")
+QUIET_MINUTES = 15
+STALE_MINUTES = 30
 
 # A lock older than STALE_LOCK_AGE was left by a crashed process. Writers wait longer than that, so they break it
 # and go on; a lock is only held while the board is read and written.
@@ -142,6 +151,14 @@ def parse_board(text):
         t["notes"] = [n for n in notes if isinstance(n, dict)] if isinstance(notes, list) else []
         if not all(isinstance(n.get("text", ""), str) for n in t["notes"]):
             raise KanvasError(f"Task {t['id']}: note 'text' must be a string")
+        workers = t.get("workers")
+        t["workers"] = [w for w in workers if isinstance(w, dict)] if isinstance(workers, list) else []
+        if not all(isinstance(w.get("text", ""), str) for w in t["workers"]):
+            raise KanvasError(f"Task {t['id']}: worker 'text' must be a string")
+        activity = t.get("activity")
+        t["activity"] = [a for a in activity if isinstance(a, dict)] if isinstance(activity, list) else []
+        if not all(isinstance(a.get("text", ""), str) for a in t["activity"]):
+            raise KanvasError(f"Task {t['id']}: activity 'text' must be a string")
     return board
 
 
@@ -237,6 +254,10 @@ def canonical(board):
         t = _ordered(t, TASK_KEYS, REQUIRED_TASK_KEYS)
         if "notes" in t:
             t["notes"] = [_ordered(n, NOTE_KEYS, REQUIRED_NOTE_KEYS) for n in t["notes"]]
+        if "workers" in t:
+            t["workers"] = [_ordered(w, WORKER_KEYS, REQUIRED_WORKER_KEYS) for w in t["workers"]]
+        if "activity" in t:
+            t["activity"] = [_ordered(a, ACTIVITY_KEYS, REQUIRED_ACTIVITY_KEYS) for a in t["activity"]]
         tasks.append(t)
     out["tasks"] = tasks
     for k, v in board.items():
@@ -681,6 +702,247 @@ def started_by(task):
     return by if isinstance(by, str) and by else None
 
 
+def parse_iso(iso):
+    """Parse an ISO-8601 timestamp into UTC epoch seconds, or None if invalid (Python 3.8 compatible)."""
+    if not isinstance(iso, str) or not iso:
+        return None
+    text = iso.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def format_duration(seconds):
+    """Compact duration like '<1m', '14m', '1h 12m', '2d 3h' (mirrored in kanvas.html)."""
+    mins = max(0, int(round(seconds / 60)))
+    if mins < 1:
+        return "<1m"
+    if mins < 60:
+        return f"{mins}m"
+    if mins < 1440:
+        h, m = divmod(mins, 60)
+        return f"{h}h {m}m" if m else f"{h}h"
+    d, rem = divmod(mins, 1440)
+    h = rem // 60
+    return f"{d}d {h}h" if h else f"{d}d"
+
+
+def add_activity(task, kind, by, text="", to=None, mode=None, at=None):
+    """Append a structured handoff or step record to a task's activity log."""
+    item = {"at": at or now_iso(), "by": by, "kind": kind}
+    if to:
+        item["to"] = to
+    if mode:
+        item["mode"] = mode
+    if text:
+        item["text"] = text
+    task.setdefault("activity", []).append(item)
+    return item
+
+
+def upsert_worker(task, by, at, status=None, text=None, from_by=None, keep_text=False):
+    """Add or update an active worker entry on a task in progress without touching sibling workers."""
+    workers = task.setdefault("workers", [])
+    cur = next((w for w in workers if w.get("by") == by), None)
+    prev_status = cur.get("status") if cur and cur.get("status") in WORKER_STATUSES else "working"
+    prev_text = (cur.get("text") or "").strip() if cur else ""
+    prev_from = cur.get("from") if cur and isinstance(cur.get("from"), str) and cur["from"] else None
+    entry = {"by": by, "at": at, "status": status or prev_status}
+    eff_from = from_by if from_by is not None else prev_from
+    if eff_from:
+        entry["from"] = eff_from
+    eff_text = text if text else (prev_text if keep_text else "")
+    if eff_text:
+        entry["text"] = eff_text
+    if cur is None:
+        workers.append(entry)
+    else:
+        cur.clear()
+        cur.update(entry)
+    return entry
+
+
+def remove_worker(task, by):
+    """Remove an active worker entry from a task in progress."""
+    workers = task.get("workers")
+    if isinstance(workers, list):
+        task["workers"] = [w for w in workers if w.get("by") != by]
+
+
+def delegated_children(workers, agent):
+    """Workers currently delegated by `agent`."""
+    return [w for w in workers if w.get("from") == agent and w.get("by") != agent]
+
+
+def active_agent(task):
+    """Primary active worker on a task in progress (mirrored in kanvas.html)."""
+    workers = [w for w in (task.get("workers") or []) if isinstance(w.get("by"), str) and w["by"]]
+    if workers:
+        non_wait = [w for w in workers if w.get("status") != "waiting"]
+        pick = (non_wait or workers)[-1]
+        return pick["by"]
+    started = task.get("started")
+    started_at = started.get("at") if isinstance(started, dict) and isinstance(started.get("at"), str) else ""
+    for item in reversed(task.get("activity") or []):
+        if item.get("kind") == "handoff" and isinstance(item.get("to"), str) and item["to"]:
+            at = item.get("at") if isinstance(item.get("at"), str) else ""
+            if not started_at or not at or at >= started_at:
+                return item["to"]
+    by = started_by(task)
+    if by:
+        return by
+    notes = task.get("notes") or []
+    return notes[-1].get("by") if notes and isinstance(notes[-1].get("by"), str) and notes[-1]["by"] else None
+
+
+def last_activity_at(task):
+    """Timestamp of the most recent signal from the active worker (human notes do not reset an agent's timer)."""
+    holder = active_agent(task)
+    include_human = holder == "human"
+    candidates = []
+
+    def add_ts(at, by):
+        if isinstance(at, str) and at and (include_human or by != "human"):
+            candidates.append(at)
+
+    started = task.get("started")
+    if isinstance(started, dict):
+        add_ts(started.get("at"), started.get("by"))
+    for w in task.get("workers") or []:
+        add_ts(w.get("at"), w.get("by"))
+    for a in task.get("activity") or []:
+        add_ts(a.get("at"), a.get("by"))
+    for n in task.get("notes") or []:
+        add_ts(n.get("at"), n.get("by"))
+    if not candidates:
+        return None
+    parsed = [(parse_iso(ts), ts) for ts in candidates]
+    valid = [p for p in parsed if p[0] is not None]
+    if valid:
+        return max(valid, key=lambda p: p[0])[1]
+    return max(candidates)
+
+
+def worker_states(task, now_ts=None):
+    """Evaluated liveness for every active worker on a task in progress (mirrored in kanvas.html)."""
+    if task.get("state") != "doing":
+        return []
+    now_ts = time.time() if now_ts is None else now_ts
+    raw = [w for w in (task.get("workers") or []) if isinstance(w.get("by"), str) and w["by"] and w["by"] != "human"]
+    if raw:
+        out = []
+        for w in raw:
+            by = w["by"]
+            status = w.get("status") if w.get("status") in WORKER_STATUSES else "working"
+            at = w.get("at") if isinstance(w.get("at"), str) and w["at"] else None
+            ts = parse_iso(at)
+            age_seconds = max(0.0, now_ts - ts) if ts is not None else None
+            age_min = age_seconds / 60.0 if age_seconds is not None else 0.0
+            kids = delegated_children(raw, by)
+            # A coordinator waiting on active delegated subagents is not stale; any stalled child raises the alarm.
+            waiting_on_children = status == "waiting" and bool(kids)
+            stale = (not waiting_on_children) and age_seconds is not None and age_min >= STALE_MINUTES
+            quiet = (not waiting_on_children) and (not stale) and age_seconds is not None and age_min >= QUIET_MINUTES
+            kind = ("blocked" if status == "blocked" else "stale" if stale
+                    else "waiting" if status == "waiting" else "quiet" if quiet else "active")
+            text = (w.get("text") or "").strip()
+            out.append({
+                "by": by,
+                "at": at,
+                "from": w.get("from") if isinstance(w.get("from"), str) and w["from"] else None,
+                "status": status,
+                "text": text,
+                "has_progress": bool(text),
+                "age_seconds": age_seconds,
+                "stale": stale,
+                "quiet": quiet,
+                "waiting_on_children": waiting_on_children,
+                "children": len(kids),
+                "kind": kind,
+            })
+        return out
+    holder = active_agent(task)
+    if not holder or holder == "human":
+        return []
+    last_at = last_activity_at(task)
+    last_ts = parse_iso(last_at)
+    age_seconds = max(0.0, now_ts - last_ts) if last_ts is not None else None
+    age_min = age_seconds / 60.0 if age_seconds is not None else 0.0
+    stale = age_seconds is not None and age_min >= STALE_MINUTES
+    quiet = age_seconds is not None and (not stale) and age_min >= QUIET_MINUTES
+    kind = "stale" if stale else "quiet" if quiet else "active"
+    act = task.get("activity") or []
+    text = str(act[-1].get("text") or "").strip() if act else ""
+    return [{
+        "by": holder,
+        "at": last_at,
+        "from": None,
+        "status": "working",
+        "text": text,
+        "has_progress": False,
+        "age_seconds": age_seconds,
+        "stale": stale,
+        "quiet": quiet,
+        "waiting_on_children": False,
+        "children": 0,
+        "kind": kind,
+    }]
+
+
+def task_liveness(task, now_ts=None):
+    """Rollup live progress and worst-case staleness across all active workers (mirrored in kanvas.html)."""
+    if task.get("state") != "doing":
+        return None
+    now_ts = time.time() if now_ts is None else now_ts
+    workers = worker_states(task, now_ts=now_ts)
+    if not workers:
+        return None
+    blocked = [w for w in workers if w["kind"] == "blocked"]
+    stales = [w for w in workers if w["kind"] == "stale"]
+    actives = [w for w in workers if w["kind"] == "active"]
+    quiets = [w for w in workers if w["kind"] == "quiet"]
+    if blocked:
+        kind, primary = "blocked", blocked[0]
+    elif stales:
+        kind = "stale"
+        primary = max(stales, key=lambda w: w["age_seconds"] or 0.0)
+    elif actives:
+        kind = "active"
+        primary = min(actives, key=lambda w: w["age_seconds"] if w["age_seconds"] is not None else float("inf"))
+    elif quiets:
+        kind = "quiet"
+        primary = max(quiets, key=lambda w: w["age_seconds"] or 0.0)
+    else:
+        kind, primary = "waiting", workers[0]
+    started = task.get("started") if isinstance(task.get("started"), dict) else None
+    started_at = started.get("at") if started and isinstance(started.get("at"), str) else None
+    started_ts = parse_iso(started_at)
+    elapsed_seconds = max(0.0, now_ts - started_ts) if started_ts is not None else None
+    return {
+        "kind": kind,
+        "primary": primary,
+        "workers": workers,
+        "by": primary["by"],
+        "at": primary["at"],
+        "started_at": started_at,
+        "status": primary["status"],
+        "text": primary["text"],
+        "age_seconds": primary["age_seconds"],
+        "elapsed_seconds": elapsed_seconds,
+        "stale": kind == "stale",
+        "quiet": kind == "quiet",
+        "blocked_count": len(blocked),
+        "stale_count": len(stales),
+        "active_count": len(actives),
+    }
+
+
 QUESTION = "Question:"
 
 
@@ -913,6 +1175,39 @@ def started_mark(task):
     return f"  (started by {'the human' if by == 'human' else by})" if by else ""
 
 
+def progress_mark(task):
+    if task["state"] != "doing" or open_question(task):
+        return ""
+    live = task_liveness(task)
+    if not live:
+        return ""
+    parts = []
+    workers = live["workers"]
+    if len(workers) > 1:
+        parts.append(f"{len(workers)} agents")
+        if live["blocked_count"]:
+            parts.append(f"{live['blocked_count']} blocked: {live['by']}")
+        elif live["stale_count"] and live["age_seconds"] is not None:
+            parts.append(f"{live['stale_count']} no update: {live['by']} {format_duration(live['age_seconds'])}")
+        else:
+            parts.append(f"active: {live['by']}")
+        if live["primary"]["has_progress"]:
+            parts.append(_gist(live["text"]))
+        return f"  [{', '.join(parts)}]"
+    sb = started_by(task)
+    if sb and live["by"] != sb:
+        parts.append(f"with {live['by']}")
+    if live["status"] != "working":
+        parts.append(live["status"])
+    if live["stale"] and live["age_seconds"] is not None:
+        parts.append(f"no update {format_duration(live['age_seconds'])}")
+    elif live["quiet"] and live["age_seconds"] is not None:
+        parts.append(f"quiet {format_duration(live['age_seconds'])}")
+    if live["primary"]["has_progress"]:
+        parts.append(_gist(live["text"]))
+    return f"  [{', '.join(parts)}]" if parts else ""
+
+
 def print_rows(rows, tasks_by_id, indent="  ", show_state=True, cover=None):
     w = id_width(rows)
     for t in rows:
@@ -925,6 +1220,43 @@ def print_task(board, task):
     cover = yolo_cover(board)
     print(f"{task['id']}  {task['title']}")
     print(f"State:  {view_state(task, tasks)}{started_line(task)}")
+    live = task_liveness(task) if task["state"] == "doing" and not open_question(task) else None
+    if live:
+        workers = live["workers"]
+        if len(workers) > 1:
+            elapsed = f" ({format_duration(live['elapsed_seconds'])} in doing)" if live["elapsed_seconds"] is not None else ""
+            print(f"Active: {len(workers)} agents{elapsed}")
+            for w in workers:
+                det = [w["status"]]
+                if w["waiting_on_children"]:
+                    det = [f"waiting on {w['children']} subagent{'' if w['children'] == 1 else 's'}"]
+                elif w["age_seconds"] is not None:
+                    if w["stale"]:
+                        det.append(f"no update for {format_duration(w['age_seconds'])}")
+                    elif w["quiet"]:
+                        det.append(f"quiet {format_duration(w['age_seconds'])}")
+                    else:
+                        det.append(f"updated {format_duration(w['age_seconds'])} ago")
+                if w["from"]:
+                    det.append(f"from {w['from']}")
+                line = f"  {w['by']} ({', '.join(det)})"
+                if w["text"]:
+                    line += f": {w['text']}"
+                print(line)
+        elif task.get("workers") or live["by"] != started_by(task) or live["stale"] or live["quiet"]:
+            details = [live["status"]]
+            if live["age_seconds"] is not None:
+                if live["stale"]:
+                    details.append(f"no update for {format_duration(live['age_seconds'])}")
+                elif live["quiet"]:
+                    details.append(f"quiet {format_duration(live['age_seconds'])}")
+                else:
+                    details.append(f"updated {format_duration(live['age_seconds'])} ago")
+            if live["elapsed_seconds"] is not None:
+                details.append(f"{format_duration(live['elapsed_seconds'])} in doing")
+            print(f"Active: {live['by']} ({', '.join(details)})")
+            if live["primary"]["has_progress"]:
+                print(f"Now:    {live['text']}")
     if q := open_question(task):
         print(f"Waits:  for the human to reply to the question {q.get('by') or 'agent'} asked; the next note ends the wait")
     if changes_mark(task, cover):
@@ -961,6 +1293,24 @@ def print_task(board, task):
             print(f"  {t['id']}  {t['title']}  ({view_state(t, tasks)}){yolo_mark(t, cover)}")
     print("\nDescription:")
     print(_indent(task.get("desc") or "(none)"))
+    if task.get("activity"):
+        print("\nActivity:")
+        for a in task["activity"]:
+            when = _when(a.get("at", ""))
+            by = a.get("by", "?")
+            kind = a.get("kind", "step")
+            if kind == "handoff":
+                to = a.get("to") or "?"
+                tag = " (parallel)" if a.get("mode") == "parallel" else ""
+                head = f"  {when}  {by} -> {to}{tag}"
+            else:
+                head = f"  {when}  [{kind}] {by}"
+            text = (a.get("text") or "").strip()
+            if text:
+                print(f"{head}:")
+                print(_indent(text, "    "))
+            else:
+                print(head)
     if task.get("notes"):
         print("\nNotes:")
         for n in task["notes"]:
@@ -1098,7 +1448,7 @@ def cmd_status(args):
             line = f"  {t['id']:<{w}}  {t['title']}"
             if key == "blocked":
                 line += f"  (waiting on {', '.join(unmet_deps(t, tasks))})"
-            line += started_mark(t) + yolo_mark(t, cover) + waiting_mark(t) + changes_mark(t, cover)
+            line += started_mark(t) + progress_mark(t) + yolo_mark(t, cover) + waiting_mark(t) + changes_mark(t, cover)
             print(line)
     errors, warnings = problems(board)
     if errors or warnings:
@@ -1215,6 +1565,7 @@ def cmd_start(args):
             raise KanvasError(f"{t['id']} cannot be started: {STATE_HINTS[vs]}" + (f" (started by {by})" if by else ""))
         t["state"] = "doing"
         t["started"] = {"at": now_iso(), "by": actor(args)}
+        t["workers"] = []
         if note:
             add_note(t, note, actor(args))
         return board, t, took
@@ -1238,6 +1589,7 @@ def cmd_finish(args):
         if t["state"] != "doing":
             raise KanvasError(f"{t['id']} is {view_state(t, task_map(board))}; only tasks in progress can be finished")
         add_note(t, summary, actor(args))
+        t["workers"] = []
         via = yolo_cover(board).get(t["id"].upper())
         t["state"] = "done" if via and via.upper() != t["id"].upper() else "review"
         tasks = task_map(board)
@@ -1268,12 +1620,112 @@ def cmd_pause(args):
             raise KanvasError(f"{t['id']} is {view_state(t, task_map(board))}; only tasks in progress can be paused")
         t["state"] = "todo"
         t.pop("started", None)
+        t["workers"] = []
         if note:
             add_note(t, note, actor(args))
         return t
 
     t = mutate(path, op)
     print(f"Paused {t['id']} (doing -> todo)")
+
+
+def cmd_progress(args):
+    path = board_path(args)
+    text = read_input(args.text, args.stdin, args.file, "progress update")
+    if not text and not args.ping and not args.status:
+        raise KanvasError("Give a progress update, --status, or --ping")
+    explicit_actor = getattr(args, "as_name", None) or os.environ.get("KANVAS_AGENT")
+
+    def op(board):
+        t = find_task(board, args.id)
+        if t["state"] != "doing":
+            raise KanvasError(f"{t['id']} is {view_state(t, task_map(board))}; "
+                              "progress can only be reported on tasks in progress")
+        workers = t.setdefault("workers", [])
+        if explicit_actor:
+            who = explicit_actor
+        elif args.ping:
+            if len(workers) > 1:
+                raise KanvasError(f"Multiple workers are active on {t['id']}; pass --as NAME to ping one")
+            who = workers[0]["by"] if len(workers) == 1 and workers[0].get("by") else (active_agent(t) or "agent")
+        else:
+            who = "agent"
+        prev = next((w for w in workers if w.get("by") == who), None)
+        prev_status = prev.get("status") if prev and prev.get("status") in WORKER_STATUSES else "working"
+        status = args.status or (prev_status if args.ping and not text else "working")
+        entry = upsert_worker(t, who, now_iso(), status=status, text=text, keep_text=True)
+        return t, entry
+
+    t, entry = mutate(path, op)
+    suffix = f": {entry['text']}" if entry.get("text") else ""
+    print(f"Updated {t['id']} progress ({entry['by']}, {entry['status']}){suffix}")
+
+
+def cmd_step(args):
+    path = board_path(args)
+    text = read_input(args.text, args.stdin, args.file, "step")
+    if not text:
+        raise KanvasError("Step text is empty")
+
+    def op(board):
+        t = find_task(board, args.id)
+        if t["state"] != "doing":
+            raise KanvasError(f"{t['id']} is {view_state(t, task_map(board))}; "
+                              "steps can only be recorded on tasks in progress")
+        who = actor(args)
+        at = now_iso()
+        add_activity(t, "step", who, text=text, at=at)
+        upsert_worker(t, who, at, status="working", text=text)
+        return t
+
+    t = mutate(path, op)
+    steps = sum(1 for a in t.get("activity", []) if a.get("kind") == "step")
+    print(f"Recorded step on {t['id']} ({steps} step{'' if steps == 1 else 's'}): {_gist(text)}")
+
+
+def cmd_handoff(args):
+    path = board_path(args)
+    to = " ".join(str(args.to or "").split())
+    if not to:
+        raise KanvasError("Handoff recipient (--to) is empty")
+    text = read_input(args.message, args.stdin, args.file, "handoff note")
+    parallel = bool(args.parallel)
+
+    def op(board):
+        t = find_task(board, args.id)
+        if t["state"] != "doing":
+            raise KanvasError(f"{t['id']} is {view_state(t, task_map(board))}; "
+                              "only tasks in progress can be handed off")
+        who = actor(args)
+        at = now_iso()
+        add_activity(t, "handoff", who, text=text, to=to, mode="parallel" if parallel else None, at=at)
+        if parallel:
+            # Fan-out: keep coordinator active in waiting state and add the parallel worker.
+            cur_sender = next((w for w in t.setdefault("workers", []) if w.get("by") == who), None)
+            sender_status = "blocked" if cur_sender and cur_sender.get("status") == "blocked" else "waiting"
+            prev_text = (cur_sender.get("text") or "").strip() if cur_sender else ""
+            upsert_worker(t, to, at, status="working", text=text or f"Delegated by {who}", from_by=who)
+            kids = delegated_children(t["workers"], who)
+            auto_text = f"Waiting on {len(kids)} subagents" if len(kids) > 1 else f"Waiting on {to}"
+            use_auto = (not prev_text) or prev_text.startswith("Waiting on ")
+            upsert_worker(t, who, at, status=sender_status, text=auto_text if use_auto else "", keep_text=True)
+        else:
+            # Sequential baton pass or fan-in return: sender finishes its turn.
+            if who != to:
+                remove_worker(t, who)
+            remaining = delegated_children(t.get("workers") or [], to)
+            if remaining:
+                # Partial fan-in: other parallel subagents are still working for `to`.
+                n = len(remaining)
+                upsert_worker(t, to, at, status="waiting",
+                              text=f"Received from {who}; waiting on {n} subagent{'' if n == 1 else 's'}")
+            else:
+                upsert_worker(t, to, at, status="working", text=text or f"Handed off from {who}")
+        return t, who
+
+    t, who = mutate(path, op)
+    suffix = " (parallel)" if parallel else ""
+    print(f"Handed off {t['id']} ({who} -> {to}){suffix}")
 
 
 def cmd_note(args):
@@ -3135,6 +3587,23 @@ def build_parser():
     p.add_argument("id")
     p.add_argument("-m", "--message", help="optional note on why")
     text_sources(p, "note")
+    p = add("progress", cmd_progress, "report live status on a task in progress without adding a note")
+    p.add_argument("id")
+    p.add_argument("text", nargs="?", help="what you are doing right now")
+    p.add_argument("--status", choices=WORKER_STATUSES, help="current status: working, waiting, or blocked")
+    p.add_argument("--ping", action="store_true", help="refresh the live heartbeat while keeping the current message")
+    text_sources(p, "progress update")
+    p = add("step", cmd_step, "record a completed step on a task in progress (persists in the activity log)")
+    p.add_argument("id")
+    p.add_argument("text", nargs="?", help="what step was completed")
+    text_sources(p, "step")
+    p = add("handoff", cmd_handoff, "hand a task in progress over to another agent, or delegate in parallel with --parallel")
+    p.add_argument("id")
+    p.add_argument("--to", required=True, metavar="AGENT", help="agent receiving the task")
+    p.add_argument("-p", "--parallel", action="store_true",
+                   help="keep the sender active (waiting) while the recipient works concurrently (fan-out)")
+    p.add_argument("-m", "--message", help="optional context for the handoff")
+    text_sources(p, "handoff note")
     p = add("note", cmd_note, "append a note to a task (keeps the description intact)")
     p.add_argument("id")
     p.add_argument("text", nargs="?")
